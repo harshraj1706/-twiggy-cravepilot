@@ -13,7 +13,7 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -29,7 +29,7 @@ from app.commerce import catalogue as cat_svc
 from app.commerce import checkout as checkout_svc
 from app.commerce import orders as orders_svc
 from app.commerce.errors import CommerceError
-from app.commerce.policy import normalize_allergens, normalize_diet
+from app.commerce.policy import allergen_safety_note, dish_eta, is_dessert_dish, normalize_allergens, normalize_diet
 from app.config import (
     ALLERGEN_LABELS,
     BASE_DIR,
@@ -624,6 +624,205 @@ def create_app(
 
         response.headers["Cache-Control"] = "no-store"
         return {"token": raw_token}
+
+    # ── Time-Aware Real Catalogue Recommendations (Asia/Kolkata) ──────────────
+
+    def _ist_context(now_utc: datetime) -> dict[str, Any]:
+        ist = timezone(timedelta(hours=5, minutes=30))
+        local = now_utc.astimezone(ist)
+        h = local.hour
+        if 6 <= h < 11:
+            return {
+                "period": "breakfast",
+                "greeting": "Good morning",
+                "subtitle": "What's for breakfast today?",
+                "heading": "Breakfast picks",
+                "cuisines": ("South Indian", "Healthy"),
+                "exclude_desserts": True,
+                "sort_by": "rating",
+                "max_spice": 3,
+                "ist_time": local.strftime("%H:%M IST"),
+            }
+        if 11 <= h < 16:
+            return {
+                "period": "lunch",
+                "greeting": "Good afternoon",
+                "subtitle": "What's for lunch today?",
+                "heading": "Lunch under your budget",
+                "cuisines": (),
+                "exclude_desserts": True,
+                "sort_by": "rating",
+                "max_spice": None,
+                "ist_time": local.strftime("%H:%M IST"),
+            }
+        if 16 <= h < 19:
+            return {
+                "period": "snacks",
+                "greeting": "Good afternoon",
+                "subtitle": "Ready for evening snacks?",
+                "heading": "Evening cravings",
+                "cuisines": ("Street Food", "South Indian"),
+                "exclude_desserts": False,
+                "sort_by": "eta",
+                "max_spice": None,
+                "ist_time": local.strftime("%H:%M IST"),
+            }
+        if 19 <= h < 23:
+            return {
+                "period": "dinner",
+                "greeting": "Good evening",
+                "subtitle": "What's for dinner today?",
+                "heading": "Dinner recommendations",
+                "cuisines": (),
+                "exclude_desserts": True,
+                "sort_by": "rating",
+                "max_spice": None,
+                "ist_time": local.strftime("%H:%M IST"),
+            }
+        return {
+            "period": "late_night",
+            "greeting": "Still up",
+            "subtitle": "Quick late-night bites nearby.",
+            "heading": "Late-night favourites",
+            "cuisines": (),
+            "exclude_desserts": False,
+            "sort_by": "eta",
+            "max_spice": None,
+            "ist_time": local.strftime("%H:%M IST"),
+        }
+
+    @app.get("/api/recommendations")
+    async def rest_recommendations(
+        request: Request,
+        city: str | None = Query(default=None),
+        limit: int = Query(default=4, ge=1, le=8),
+    ) -> dict[str, Any]:
+        """Return real, policy-filtered time-aware picks using Asia/Kolkata time.
+
+        Works for signed-in/guest users (using saved profile) or unauthenticated homepage visitors
+        (defaulting to veg, no allergens, ₹500 budget, requested city).
+        """
+        _reject_identity_override(request)
+        user_id: str | None = None
+        try:
+            user_id, _, _ = _authenticate(request)
+        except CommerceError:
+            user_id = None
+
+        ctx = _ist_context(clk.now())
+        display_name: str | None = None
+
+        with db.session() as sess:
+            if user_id:
+                user = sess.get(User, user_id)
+                profile = sess.get(Profile, user_id)
+                if profile is None:
+                    raise CommerceError("PROFILE_NOT_FOUND", "Profile not found.", http_status=404)
+                eff_city = profile.city
+                eff_diet = profile.diet
+                eff_allergens = profile.allergens
+                eff_budget = profile.budget
+                origin_lat, origin_lng, origin_source = cat_svc.get_user_origin(db, sess, profile)
+                if user and user.email:
+                    raw_name = user.email.split("@", 1)[0].replace(".", " ").replace("_", " ").strip()
+                    display_name = raw_name.split()[0].capitalize() if raw_name else None
+            else:
+                eff_city = city if city in CITIES else "Bengaluru"
+                eff_diet = "veg"
+                eff_allergens = []
+                eff_budget = 500
+                medians = db.city_medians(sess)
+                if eff_city not in medians:
+                    return {**ctx, "city": eff_city, "greeting_line": f"{ctx['greeting']}!", "items": []}
+                origin_lat, origin_lng = medians[eff_city]
+                origin_source = "city_median_estimate"
+
+            from app.commerce.policy import check_dish_eligibility
+            from app.store import Dish
+
+            rests = sess.execute(
+                select(Restaurant).where(Restaurant.city == eff_city, Restaurant.is_open.is_(True))
+            ).scalars().all()
+            r_map = {r.id: r for r in rests}
+            dishes = sess.execute(select(Dish).where(Dish.restaurant_id.in_(list(r_map.keys())))).scalars().all() if r_map else []
+
+            picks: list[dict[str, Any]] = []
+            for d in dishes:
+                r = r_map[d.restaurant_id]
+                if ctx["exclude_desserts"] and is_dessert_dish(d.name, r.cuisine):
+                    continue
+                if d.price > eff_budget:
+                    continue
+                eta, travel_min, prep_min, dist_km = dish_eta(origin_lat, origin_lng, r.lat, r.lng, d.prep_minutes)
+                reasons = check_dish_eligibility(
+                    dish_veg_type=d.veg_type,
+                    dish_jain_friendly=d.jain_friendly,
+                    dish_allergens=d.allergens,
+                    dish_spice_level=d.spice_level,
+                    dish_price=d.price,
+                    restaurant_is_open=r.is_open,
+                    restaurant_city=r.city,
+                    user_city=eff_city,
+                    effective_diet=eff_diet,
+                    excluded_allergens=eff_allergens,
+                )
+                if reasons:
+                    continue
+                cuisine_boost = 0 if (not ctx["cuisines"] or r.cuisine in ctx["cuisines"]) else 1
+                spice_boost = 0 if (ctx["max_spice"] is None or d.spice_level <= ctx["max_spice"]) else 1
+                picks.append({
+                    "dish_id": d.id,
+                    "restaurant_id": r.id,
+                    "restaurant_name": r.name,
+                    "cuisine": r.cuisine,
+                    "name": d.name,
+                    "price": d.price,
+                    "rating": d.rating,
+                    "spice_level": d.spice_level,
+                    "veg_type": d.veg_type,
+                    "jain_friendly": d.jain_friendly,
+                    "allergens": d.allergens,
+                    "prep_minutes": prep_min,
+                    "travel_minutes": travel_min,
+                    "eta_minutes": eta,
+                    "distance_km": dist_km,
+                    "_sort": (
+                        cuisine_boost,
+                        spice_boost,
+                        eta if ctx["sort_by"] == "eta" else -d.rating,
+                        -d.rating if ctx["sort_by"] == "eta" else eta,
+                        d.price,
+                        d.id,
+                    ),
+                })
+
+            picks.sort(key=lambda x: x["_sort"])
+            # Pick diverse restaurants for homepage discovery
+            selected: list[dict[str, Any]] = []
+            seen_rest: set[str] = set()
+            for item in picks:
+                if item["restaurant_id"] in seen_rest:
+                    continue
+                seen_rest.add(item["restaurant_id"])
+                clean = {k: v for k, v in item.items() if k != "_sort"}
+                selected.append(clean)
+                if len(selected) >= limit:
+                    break
+
+        greeting_line = f"{ctx['greeting']}, {display_name}" if display_name else ctx["greeting"]
+        return {
+            "period": ctx["period"],
+            "ist_time": ctx["ist_time"],
+            "greeting": greeting_line,
+            "subtitle": ctx["subtitle"],
+            "heading": ctx["heading"],
+            "city": eff_city,
+            "effective_diet": eff_diet,
+            "effective_budget": eff_budget,
+            "origin_source": origin_source,
+            "allergen_note": allergen_safety_note(eff_allergens),
+            "items": selected,
+        }
 
     # ── REST Commerce Routes (share exact same commerce functions) ────────────
 

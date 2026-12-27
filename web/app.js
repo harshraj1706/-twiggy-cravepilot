@@ -1,9 +1,20 @@
 // Twiggy Genie main ES module coordinator
 
-import { apiFetch, streamSSE } from "./api.js";
+import { apiFetch, el, formatINR, streamSSE } from "./api.js";
 import { appendUserMessage, createGenieTurnBlock, renderEmptyState, renderLimitsBar } from "./chat.js";
 import { renderReceiptViews } from "./cart.js";
 import { openAccountModal, openOrdersModal } from "./account.js";
+import {
+  bindMicButton,
+  getVoiceLang,
+  isReadAloudEnabled,
+  setReadAloudEnabled,
+  setVoiceLang,
+  speakReply,
+  stopListening,
+  stopSpeaking,
+  ttsSupported,
+} from "./voice.js";
 
 const state = {
   user: null,
@@ -208,6 +219,8 @@ async function runChatTurn(text, uiAction) {
   const turnBlock = createGenieTurnBlock(messagesEl);
   state.errorMsg = "";
   state.preview = null;
+  stopListening();
+  stopSpeaking();
   setBusy(true);
 
   const clientTurnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -277,6 +290,8 @@ async function runChatTurn(text, uiAction) {
     turnBlock.setError(`Could not reach Genie: ${err.message}. Please retry.`);
     announce(`Error: ${err.message}`);
   } finally {
+    turnBlock.finish();
+    speakReply(turnBlock.getText());
     setBusy(false);
     // Refresh cart after writes and reconnect
     await refreshCartFromServer();
@@ -304,6 +319,7 @@ function openAccount(initialTab = "login") {
         state.threadId = `web-${Date.now()}`;
       }
       await refreshSessionAndData();
+      loadTimeRecommendations();
       if (res && res.profile) {
         announce(`Profile updated for ${res.profile.city}.`);
       }
@@ -398,7 +414,110 @@ async function begin(text) {
   await runChatTurn(text, null);
 }
 
+function renderTimePickSkeletons(container) {
+  container.replaceChildren();
+  for (let i = 0; i < 4; i++) {
+    const sk = el("div", { class: "rec-card skeleton", "aria-hidden": "true" });
+    sk.append(el("div", { class: "sk-line sk-lg" }), el("div", { class: "sk-line sk-md" }), el("div", { class: "sk-line sk-sm" }));
+    container.appendChild(sk);
+  }
+}
+
+async function loadTimeRecommendations() {
+  const head = document.getElementById("time-picks-head");
+  const container = document.getElementById("time-picks");
+  if (!head || !container) return;
+
+  renderTimePickSkeletons(container);
+  head.hidden = false;
+
+  try {
+    const cityParam = encodeURIComponent(state.profile?.city || state.city || "Bengaluru");
+    const data = await apiFetch(`/api/recommendations?city=${cityParam}&limit=4`);
+    const greetingEl = document.getElementById("hero-greeting");
+    const headlineEl = document.getElementById("hero-headline");
+    if (greetingEl && data.greeting) greetingEl.textContent = data.greeting;
+    if (headlineEl && data.subtitle) headlineEl.textContent = data.subtitle;
+
+    document.getElementById("time-picks-title").textContent = data.heading || "Picked for now";
+    document.getElementById("time-picks-sub").textContent =
+      `${data.city} · ${data.effective_diet} · ≤ ${formatINR(data.effective_budget)} · Verified from open menus`;
+    document.getElementById("time-picks-clock").textContent = data.ist_time || "";
+
+    container.replaceChildren();
+    const items = data.items || [];
+    if (!items.length) {
+      container.appendChild(el("p", { class: "receipt-empty" }, "No open menu matches right now. Try adjusting your city or preferences."));
+      return;
+    }
+
+    for (const item of items) {
+      const card = el("article", { class: "rec-card" });
+      const top = el("div", { class: "rec-top" });
+      const vegDot = el("span", {
+        class: `diet-dot ${item.veg_type}`,
+        title: item.veg_type === "veg" ? (item.jain_friendly ? "Jain-friendly veg" : "Vegetarian") : item.veg_type,
+      });
+      top.append(vegDot, el("span", { class: "rec-price" }, formatINR(item.price)));
+      card.appendChild(top);
+      card.appendChild(el("h3", { class: "rec-title" }, item.name));
+      card.appendChild(el("div", { class: "rec-meta" }, `${item.restaurant_name} · ★ ${item.rating}`));
+      card.appendChild(el("div", { class: "rec-meta" }, `${item.eta_minutes} min est. · Spice ${item.spice_level}/5`));
+
+      const algText = item.allergens?.length ? `Contains: ${item.allergens.join(", ")}` : "No tracked allergens listed";
+      card.appendChild(el("div", { class: "rec-alg" }, algText));
+
+      const btn = el("button", { class: "btn btn-secondary rec-cta", type: "button" }, "Order this");
+      btn.addEventListener("click", () => {
+        if (!state.busy) begin(`Order ${item.dish_id}`);
+      });
+      card.appendChild(btn);
+      container.appendChild(card);
+    }
+  } catch {
+    // Keep homepage completely usable if recommendations fail to load
+    head.hidden = true;
+    container.replaceChildren();
+  }
+}
+
 function wireEvents() {
+  // Voice ordering & read-aloud controls
+  bindMicButton({
+    button: document.getElementById("start-mic-btn"),
+    input: document.getElementById("start-input"),
+    statusEl: document.getElementById("start-voice-status"),
+    onAnnounce: announce,
+  });
+  bindMicButton({
+    button: document.getElementById("chat-mic-btn"),
+    input: document.getElementById("chat-input"),
+    statusEl: document.getElementById("chat-voice-status"),
+    onAnnounce: announce,
+  });
+  const langBtn = document.getElementById("voice-lang-btn");
+  if (langBtn) {
+    langBtn.textContent = getVoiceLang();
+    langBtn.addEventListener("click", () => {
+      const next = setVoiceLang(getVoiceLang() === "en-IN" ? "hi-IN" : "en-IN");
+      langBtn.textContent = next;
+      announce(`Voice language set to ${next === "hi-IN" ? "Hindi India" : "English India"}.`);
+    });
+  }
+  const ttsBtn = document.getElementById("tts-toggle");
+  if (ttsBtn) {
+    if (!ttsSupported) {
+      ttsBtn.disabled = true;
+      ttsBtn.title = "Read-aloud not supported in this browser";
+    } else {
+      ttsBtn.addEventListener("click", () => {
+        const next = setReadAloudEnabled(!isReadAloudEnabled());
+        ttsBtn.setAttribute("aria-pressed", String(next));
+        ttsBtn.classList.toggle("active", next);
+        announce(next ? "Read-aloud enabled." : "Read-aloud muted.");
+      });
+    }
+  }
   document.getElementById("home-btn").onclick = document.getElementById("explore").onclick = () => showDiscover(true);
   document.getElementById("resume").onclick = () => showDiscover(false);
   document.getElementById("preferences").onclick = () => begin("");
@@ -419,6 +538,7 @@ function wireEvents() {
     if (cities.returnValue && cities.returnValue !== "close") {
       state.city = cities.returnValue;
       renderHeader();
+      loadTimeRecommendations();
     }
   };
 
@@ -470,6 +590,7 @@ wireEvents();
 setBusy(true);
 refreshSessionAndData().finally(() => {
   setBusy(false);
+  loadTimeRecommendations();
   if (state.cart?.items?.length || state.activeOrder) showDiscover(false);
 });
 apiFetch("/health").then(data => {

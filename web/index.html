@@ -44,15 +44,24 @@
     <div class="hero">
       <img class="feast" src="/assets/biryani.webp" alt="Vegetable biryani with raita and lime">
       <div class="hero-copy">
-        <div class="eyebrow"><svg viewBox="0 0 24 24"><path d="M9 3q1 9 9 9-8 1-9 10-1-9-8-10 7-1 8-9Zm10-2q0 5 5 5-5 0-5 5 0-5-5-5 5 0 5-5Z"/></svg> Your food assistant</div>
-        <h1>What are you<br><em>craving</em> today?</h1>
+        <div class="eyebrow"><svg viewBox="0 0 24 24"><path d="M9 3q1 9 9 9-8 1-9 10-1-9-8-10 7-1 8-9Zm10-2q0 5 5 5-5 0-5 5 0-5-5-5 5 0 5-5Z"/></svg> <span id="hero-greeting">Your food assistant</span></div>
+        <h1 id="hero-headline">What are you<br><em>craving</em> today?</h1>
         <form id="start-form">
           <label for="start-input" class="sr-only">Ask Genie to find your meal</label>
           <input id="start-input" maxlength="500" required placeholder="Something spicy under ₹300…" autocomplete="off" enterkeyhint="search">
+          <button id="start-mic-btn" class="mic-btn" type="button" aria-label="Start voice input" title="Voice input (editable before sending)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M19 11a7 7 0 0 1-14 0M12 18v3M8 21h8"/></svg>
+            <span class="mic-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+          </button>
           <button class="btn btn-primary" type="submit" aria-label="Ask Genie"><span>Ask Genie</span>
             <svg viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
           </button>
         </form>
+        <div class="voice-toolbar">
+          <button id="voice-lang-btn" class="voice-lang-pill" type="button" aria-label="Switch voice language">en-IN</button>
+          <span class="voice-note">Voice fills the box for you to review; never auto-orders. Browser speech support varies.</span>
+        </div>
+        <p id="start-voice-status" class="voice-status" role="status" hidden></p>
         <div class="ideas">
           <button data-ask="Order something spicy under ₹300 in 30 minutes, no peanuts, vegetarian"><svg viewBox="0 0 24 24"><path d="M12 2c3 7-5 7-5 12-1-1-2-3-2-4-6 13 15 17 15 4 0-5-4-9-8-12Z"/></svg>Spicy under ₹300</button>
           <button data-ask="Show me Jain lunch options"><svg viewBox="0 0 24 24"><path d="M5 19C-1 6 12 7 20 3c0 11-3 19-15 16Zm-2 3 12-12"/></svg>Jain lunch</button>
@@ -61,6 +70,14 @@
       </div>
     </div>
     <p role="alert" id="start-error" hidden></p>
+    <div class="picks time-picks-head" id="time-picks-head" hidden>
+      <div>
+        <h2 id="time-picks-title">Picked for now</h2>
+        <p id="time-picks-sub" class="time-picks-sub"></p>
+      </div>
+      <span id="time-picks-clock" class="limit-chip"></span>
+    </div>
+    <div id="time-picks" class="time-picks-grid" aria-live="polite"></div>
     <div class="picks">
       <h2>Explore by dish</h2>
       <button id="preferences"><svg viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>Food preferences</button>
@@ -82,7 +99,12 @@
     <section class="chat-pane" aria-label="Ordering conversation">
       <div class="chat-header">
         <button type="button" class="nav-pill" id="explore">← Explore</button>
-        <div id="limits-bar" class="limits-bar" aria-label="Active dietary and budget limits"></div>
+        <div class="chat-header-right">
+          <div id="limits-bar" class="limits-bar" aria-label="Active dietary and budget limits"></div>
+          <button id="tts-toggle" class="icon-toggle" type="button" aria-pressed="false" aria-label="Read assistant replies aloud" title="Read assistant replies aloud">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a9 9 0 0 1 0 14"/></svg>
+          </button>
+        </div>
       </div>
 
       <div id="usual-bar" class="usual-bar" hidden>
@@ -95,6 +117,7 @@
       </div>
 
       <div id="status-live" role="status" hidden></div>
+      <p id="chat-voice-status" class="voice-status voice-status-chat" role="status" hidden></p>
       <form id="chat-form" class="composer" autocomplete="off">
         <label for="chat-input" class="sr-only">Message Twiggy Genie</label>
         <input
@@ -105,6 +128,10 @@
           placeholder='Ask Genie or change your meal…'
           enterkeyhint="send"
         >
+        <button id="chat-mic-btn" class="mic-btn" type="button" aria-label="Start voice input" title="Voice input (editable before sending)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M19 11a7 7 0 0 1-14 0M12 18v3M8 21h8"/></svg>
+          <span class="mic-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+        </button>
         <button id="send-btn" class="btn btn-primary composer-send" type="submit">Send</button>
       </form>
     </section>

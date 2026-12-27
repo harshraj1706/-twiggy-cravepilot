@@ -1,7 +1,7 @@
 # Twiggy Genie Evaluation Summary
 
-- **Run date (UTC):** `2026-12-27T13:54:52.221376+00:00`
-- **Commit:** `4d10493`
+- **Run date (UTC):** `2026-12-27T15:57:12.232635+00:00`
+- **Commit:** `8467d35`
 - **Dataset disclosure:** `intents.json` contains **40 rows** across **13 distinct request texts** (repeated texts counted separately in denominator).
 - **Inference modes:** live LLM=0, local rules fallback=40, synthetic=5, error fallback rate=0.0%
 - **Token usage (intents):** prompt=0, completion=0 (reasoning=0), mean Groq call latency=—
@@ -11,7 +11,7 @@
 
 | Suite | Strict Passed / Attempted | Mean MCP Calls | Mean Wall (ms) | p50 Wall (ms) | p95 Wall (ms) | Total / Mean Model Cost |
 | --- | --- | --- | --- | --- | --- | --- |
-| 40 sample intents | **37 / 40** | 1.82 | 99.2 | 86.0 | 188.3 | $0.0000 / $0.0000 |
+| 40 sample intents | **37 / 40** | 1.82 | 168.0 | 151.8 | 308.0 | $0.0000 / $0.0000 |
 | Synthetic & direct MCP | **5 / 5** | 5.80 | — | — | — | $0.0000 (local) |
 
 ## Violations by Type

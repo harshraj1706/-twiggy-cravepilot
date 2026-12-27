@@ -110,6 +110,20 @@ The production endpoint on Vercel (`https://twiggy-cravepilot.vercel.app`) passe
   2. Prefer `price <= old_unit_price` before rating when ranking same-restaurant swap candidates.
 - **Retest:** Intents improved `35/40 → 37/40` (`#20` and `#34` both PASS); Synthetic improved `4/5 → 5/5` (`S5` selects `D1819` at ₹272, spice 1).
 
+## Bonus Features Implemented
+
+- **Browser-native voice ordering (`web/voice.js`):**
+  - Microphone controls inside both the homepage composer and ongoing chat composer using Web Speech API (`SpeechRecognition || webkitSpeechRecognition`) — zero paid dependencies.
+  - Supports English India (`en-IN`) and Hindi India (`hi-IN`) language toggle, animated listening waveform bars, start/stop controls, and graceful error/unsupported-browser fallback.
+  - Transcripts populate the **editable** input and are **never auto-submitted** — explicit order confirmation is always preserved.
+  - Optional read-aloud speaker toggle via `SpeechSynthesis`; stops speech when a new reply starts or when navigating away / hiding the tab.
+  - *Compatibility & privacy note:* Speech recognition depends on browser support (Chrome/Edge/Safari; unsupported browsers fall back to typing). Browser vendors may process audio via their speech services.
+- **IST time-aware recommendations (`GET /api/recommendations`):**
+  - Uses `Asia/Kolkata` local time: Breakfast (`06:00–11:00`), Lunch (`11:00–16:00`), Evening snacks (`16:00–19:00`), Dinner (`19:00–23:00`, desserts excluded), Late-night (`23:00–06:00`, fastest ETA first).
+  - Returns real, policy-filtered open menu rows respecting city, diet, allergens, budget, and Haversine ETA, with skeleton loading and graceful fallback if unreachable.
+  - Displays a personalized greeting for signed-in users (from available account name) or a generic time-appropriate greeting for guests.
+- **UI/UX polish:** Collapsible real MCP tool execution details (`<details>`), subtle typing indicator, cart budget progress meter (with over-budget warning and zero invented fees), completed-stage checkmarks in order tracking, `150–250 ms` microinteractions, and `prefers-reduced-motion` support.
+
 ## Known Limitations & Disclosures
 
 - **Dataset-infeasible rows (kept in strict denominator):**

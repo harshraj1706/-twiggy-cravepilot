@@ -56,6 +56,11 @@ flowchart LR
 4. If `stage == 1` and `total > ₹2,000`, the first token is consumed (`STAGE_TWO_ISSUED`) and a **fresh stage-2 token** is created with the same snapshot and **original expiry**. Zero orders are created; caller receives `RECONFIRM_REQUIRED`.
 5. Only a valid normal (`≤ ₹2,000`) or stage-2 token atomically inserts one `PLACED` order with immutable `order_items`, clears the cart, and increments `cart.version`. Replays return `ALREADY_USED` with the owner's `order_id`.
 
+## Bonus Features Architecture
+
+- **Voice ordering (`web/voice.js`):** Uses browser-native `SpeechRecognition || webkitSpeechRecognition` (`en-IN` / `hi-IN`) to fill the existing editable composer input without auto-submitting; every request still flows through `POST /api/chat` → Genie controller → authenticated `/mcp` → server policy & confirmation gate. Optional read-aloud uses `SpeechSynthesis`, cancelled on new turns or tab hide/unload.
+- **IST time-aware recommendations (`GET /api/recommendations`):** Computes the current `Asia/Kolkata` meal window (`breakfast`, `lunch`, `snacks`, `dinner`, `late_night`) and queries real open restaurants/dishes using the shared `policy.py` checks (`check_dish_eligibility`, `dish_eta`, `is_dessert_dish`). Defaults safely to `veg` / `₹500` for unauthenticated visitors and uses saved profile limits for authenticated/guest sessions.
+
 ## Fallback Strategy
 
 When `GROQ_API_KEY` is absent, rate-limited (`429`), timed out, or returns invalid tool output, Genie executes the exact same controller using `app/genie/parser.py` (English + Hinglish rules engine). Numbers, negation, diet, and allergens are always parsed deterministically regardless of whether an LLM is enabled.

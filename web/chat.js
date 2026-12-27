@@ -51,23 +51,31 @@ export function createGenieTurnBlock(container) {
   const row = el("div", { class: "msg-genie-row" });
   row.appendChild(el("span", { class: "genie-label" }, "Genie"));
   const textEl = el("p", { class: "msg-genie-text" }, "");
+  const typing = el("span", { class: "typing-dots", "aria-label": "Genie is thinking" });
+  typing.append(el("i"), el("i"), el("i"));
+  row.appendChild(typing);
   row.appendChild(textEl);
   wrap.appendChild(row);
 
   const optionsEl = el("div", { class: "options-list", hidden: true });
   wrap.appendChild(optionsEl);
 
-  const toolsEl = el("div", { class: "tool-trail", hidden: true });
-  wrap.appendChild(toolsEl);
+  const toolDetails = el("details", { class: "tool-details", hidden: true });
+  const toolSummary = el("summary", { class: "tool-details-summary" }, "Steps taken");
+  const toolsEl = el("div", { class: "tool-trail" });
+  toolDetails.append(toolSummary, toolsEl);
+  wrap.appendChild(toolDetails);
 
   const pillMap = new Map();
   let streamText = "";
+  let toolCount = 0;
 
   container.appendChild(wrap);
   container.scrollTop = container.scrollHeight;
 
   return {
     appendText(delta, isError = false) {
+      typing.hidden = true;
       streamText += delta;
       textEl.textContent = streamText.startsWith("Top ") && optionsEl.childElementCount && streamText.includes("eligible match(es)")
         ? "Here’s what fits your request. Choose a dish to review it in your cart."
@@ -75,7 +83,14 @@ export function createGenieTurnBlock(container) {
       if (isError) textEl.classList.add("error-text");
       container.scrollTop = Math.min(container.scrollHeight, wrap.offsetTop - container.offsetTop - 16);
     },
+    getText() {
+      return streamText;
+    },
+    finish() {
+      typing.hidden = true;
+    },
     setError(message) {
+      typing.hidden = true;
       if (!streamText) {
         textEl.textContent = message;
         textEl.classList.add("error-text");
@@ -83,8 +98,9 @@ export function createGenieTurnBlock(container) {
       container.scrollTop = Math.min(container.scrollHeight, wrap.offsetTop - container.offsetTop - 16);
     },
     toolStart(tool, summary) {
-      toolsEl.hidden = false;
-      const key = `${tool}:${pillMap.size}`;
+      toolDetails.hidden = false;
+      toolCount += 1;
+      toolSummary.textContent = `Running ${toolCount} check${toolCount === 1 ? "" : "s"}…`;
       const pill = el("span", { class: "tool-pill pending", title: summary || tool }, `… ${TOOL_LABELS[tool] || tool}`);
       toolsEl.appendChild(pill);
       if (!pillMap.has(tool)) pillMap.set(tool, []);
@@ -92,7 +108,7 @@ export function createGenieTurnBlock(container) {
       container.scrollTop = Math.min(container.scrollHeight, wrap.offsetTop - container.offsetTop - 16);
     },
     toolEnd(tool, ok, durationMs, summary, errorCode) {
-      toolsEl.hidden = false;
+      toolDetails.hidden = false;
       const list = pillMap.get(tool) || [];
       const pill = list.shift();
       const label = TOOL_LABELS[tool] || tool;
@@ -101,11 +117,13 @@ export function createGenieTurnBlock(container) {
       if (pill) {
         pill.className = ok ? "tool-pill" : "tool-pill failed";
         pill.title = title;
-        pill.textContent = ok ? `✓ ${label}` : `✕ ${errorCode || label}`;
+        pill.textContent = ok ? `✓ ${label}${msText}` : `✕ ${errorCode || label}`;
       } else {
-        const np = el("span", { class: ok ? "tool-pill" : "tool-pill failed", title }, ok ? `✓ ${label}` : `✕ ${errorCode || label}`);
+        const np = el("span", { class: ok ? "tool-pill" : "tool-pill failed", title }, ok ? `✓ ${label}${msText}` : `✕ ${errorCode || label}`);
         toolsEl.appendChild(np);
       }
+      const doneCount = toolsEl.querySelectorAll(".tool-pill:not(.pending)").length;
+      toolSummary.textContent = `${doneCount} verified tool step${doneCount === 1 ? "" : "s"}`;
       container.scrollTop = Math.min(container.scrollHeight, wrap.offsetTop - container.offsetTop - 16);
     },
     renderOptions(items, labelledAlternatives, { onSelectDish, onShowAlternatives, busyFn }) {

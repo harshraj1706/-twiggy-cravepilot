@@ -82,6 +82,24 @@ function buildReceiptDOM({ cart, preview, activeOrder, busy, errorMsg, profile, 
   totalRow.appendChild(el("span", {}, formatINR(cart.total)));
   frag.appendChild(totalRow);
 
+  // Budget progress indicator (real profile/effective cap, zero invented fees)
+  const cap = Number((cart.effective_limits && cart.effective_limits.budget) || (profile && profile.budget) || 0);
+  if (cap > 0) {
+    const pct = Math.min(100, Math.round((Number(cart.total) / cap) * 100));
+    const over = cart.effective_limits?.budget_strict_lt ? cart.total >= cap : cart.total > cap;
+    const meterWrap = el("div", { class: "budget-meter-wrap" });
+    const meter = el("div", { class: "budget-meter", role: "progressbar", "aria-valuenow": String(pct), "aria-valuemin": "0", "aria-valuemax": "100", "aria-label": "Budget usage" });
+    const fill = el("div", { class: over ? "budget-meter-fill over" : "budget-meter-fill" });
+    fill.style.width = `${pct}%`;
+    meter.appendChild(fill);
+    const rem = cap - Number(cart.total);
+    const noteText = over
+      ? `Over ${formatINR(cap)} budget by ${formatINR(Math.abs(rem) + (cart.effective_limits?.budget_strict_lt ? 1 : 0))}`
+      : `${formatINR(rem)} left in ${formatINR(cap)} budget`;
+    meterWrap.append(meter, el("div", { class: over ? "budget-meter-label over" : "budget-meter-label" }, noteText));
+    frag.appendChild(meterWrap);
+  }
+
   const cityLabel = (profile && profile.city) || cart.restaurant_city || "Home";
   frag.appendChild(el("div", { class: "receipt-eta" }, `Home (${cityLabel}) • ${cart.eta_minutes} min estimated`));
 

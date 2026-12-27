@@ -70,3 +70,13 @@ def test_auth_csrf_eval_token_and_identity_isolation(test_settings: Settings) ->
         lo = client.post("/api/auth/logout", headers={CSRF_HEADER_NAME: csrf})
         assert lo.status_code == 200
         assert client.get("/api/profile").status_code == 401
+
+        # Public time-aware recommendations endpoint uses real open catalogue rows
+        rec = client.get("/api/recommendations?city=Bengaluru&limit=4")
+        assert rec.status_code == 200
+        rdata = rec.json()
+        assert rdata["city"] == "Bengaluru"
+        assert rdata["period"] in ("breakfast", "lunch", "snacks", "dinner", "late_night")
+        assert "ist_time" in rdata and rdata["items"]
+        assert all(it["veg_type"] == "veg" and it["price"] <= 500 for it in rdata["items"])
+        assert all("description" not in it for it in rdata["items"])

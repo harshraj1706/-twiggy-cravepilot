@@ -83,3 +83,31 @@ def test_phase6_conversation_regressions() -> None:
 
     p_no = parse_request("No, don't place the order.")
     assert p_no.is_standalone_no is True and p_no.intent == "reject"
+
+
+def test_budget_vs_duration_unit_aware_parsing() -> None:
+    p1 = parse_request("under 30 minutes")
+    assert p1.budget is None and p1.max_eta_minutes == 30
+
+    p2 = parse_request("within 25 mins")
+    assert p2.budget is None and p2.max_eta_minutes == 25
+
+    p3 = parse_request("under ₹300 in 30 minutes")
+    assert p3.budget == 300 and p3.budget_strict_lt is True and p3.max_eta_minutes == 30
+
+    p4 = parse_request("under 30 minutes and under ₹300")
+    assert p4.budget == 300 and p4.budget_strict_lt is True and p4.max_eta_minutes == 30
+
+    p5 = parse_request("30 minute ke andar 300 rupaye tak")
+    assert p5.budget == 300 and p5.budget_strict_lt is False and p5.max_eta_minutes == 30
+
+    p6 = parse_request("Order 2 portions under ₹500")
+    assert p6.quantity == 2 and p6.budget == 500 and p6.budget_strict_lt is True
+
+    p7 = parse_request("Rating above 4.5 under ₹300")
+    assert p7.budget == 300 and p7.budget_strict_lt is True
+
+    p8 = parse_request("under ₹300")
+    p9 = parse_request("up to ₹300")
+    assert p8.budget == 300 and p8.budget_strict_lt is True
+    assert p9.budget == 300 and p9.budget_strict_lt is False

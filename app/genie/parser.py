@@ -266,24 +266,59 @@ def _extract_quantity(low: str) -> tuple[int | None, str | None]:
     return None, None
 
 
+_NON_BUDGET_UNITS_RE = re.compile(
+    r"\b\d+(?:\.\d+)?\s*(?:mins?|minutes?|hrs?|hours?|secs?|seconds?|kms?|meters?|stars?|portions?|plates?|bowls?|pieces?|pcs?|servings?|people|persons?|pax)\b",
+    re.IGNORECASE,
+)
+_RATING_CLAUSE_RE = re.compile(
+    r"\b(?:rating|rated)\s*(?:of|is|above|over|at least|minimum|min|>=|>)?\s*\d+(?:\.\d+)?\b",
+    re.IGNORECASE,
+)
+_BUDGET_NEG_LOOKAHEAD = r"(?!\s*(?:mins?|minutes?|hrs?|hours?|secs?|seconds?|kms?|stars?|rating|portions?|plates?|bowls?|pieces?|pcs?|servings?|people|persons?|pax)\b|\.\d)"
+
+
 def _extract_budget(low: str) -> tuple[int | None, bool]:
-    # Strict less-than: "under 300", "below ₹300", "less than 300", "300 se kam", "300 rupaye ke andar"
-    m = re.search(r"\b(?:under|below|less than)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})\b", low)
-    if m:
-        return int(m.group(1)), True
-    m = re.search(r"(?:₹|rs\.?|inr)?\s*(\d{2,5})\s*(?:rupaye|rupee|rupees|rs\.?|inr)?\s*(?:se\s*kam|ke\s*andar)\b", low)
+    """Unit-aware monetary budget extractor (English + Hinglish).
+
+    Never mistakes delivery durations ("under 30 minutes", "within 25 mins"),
+    ratings ("rating above 4.5"), or portion counts for INR budgets.
+    """
+    scrubbed = _RATING_CLAUSE_RE.sub(" ", low)
+    scrubbed = _NON_BUDGET_UNITS_RE.sub(" ", scrubbed)
+
+    # 1. Explicit currency strict less-than first (highest confidence)
+    m = re.search(rf"\b(?:under|below|less than)\s*(?:₹|rs\.?|inr)\s*(\d{{2,5}}){_BUDGET_NEG_LOOKAHEAD}\b", scrubbed)
     if m:
         return int(m.group(1)), True
 
-    # Inclusive: "up to 300", "upto 300", "at most 300", "max 300", "within 300", "budget 300", "300 tak"
-    m = re.search(r"\b(?:up\s*to|upto|at most|max(?:imum)?|budget(?:\s+of|\s+is)?|within)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})\b", low)
+    # 2. Explicit currency inclusive ("up to ₹300", "within ₹300", "₹300 tak")
+    m = re.search(rf"\b(?:up\s*to|upto|at most|max(?:imum)?|budget(?:\s+of|\s+is)?|within)\s*(?:₹|rs\.?|inr)\s*(\d{{2,5}}){_BUDGET_NEG_LOOKAHEAD}\b", scrubbed)
     if m:
         return int(m.group(1)), False
-    m = re.search(r"(?:₹|rs\.?|inr)?\s*(\d{2,5})\s*tak\b", low)
+
+    # 3. Hinglish explicit rupee/budget clauses
+    m = re.search(rf"(?:₹|rs\.?|inr)?\s*(\d{{2,5}})\s*(?:rupaye|rupee|rupees|rs\.?|inr)?\s*(?:se\s*kam|ke\s*andar)\b", scrubbed)
+    if m:
+        return int(m.group(1)), True
+    m = re.search(rf"(?:₹|rs\.?|inr)?\s*(\d{{2,5}})\s*(?:rupaye|rupee|rupees|rs\.?|inr)?\s*tak\b", scrubbed)
     if m:
         return int(m.group(1)), False
-    # Standalone "₹300" or "rs 300"
-    m = re.search(r"(?:₹|rs\.?|inr)\s*(\d{2,5})\b", low)
+
+    # 4. Unitless strict less-than ("under 300", "below 300") after duration/rating scrubbing
+    m = re.search(rf"\b(?:under|below|less than)\s*(\d{{2,5}}){_BUDGET_NEG_LOOKAHEAD}\b", scrubbed)
+    if m:
+        return int(m.group(1)), True
+
+    # 5. Unitless inclusive ("up to 300", "within 300", "max 300", "budget 300")
+    m = re.search(rf"\b(?:up\s*to|upto|at most|max(?:imum)?|budget(?:\s+of|\s+is)?|within)\s*(\d{{2,5}}){_BUDGET_NEG_LOOKAHEAD}\b", scrubbed)
+    if m:
+        return int(m.group(1)), False
+
+    # 6. Standalone explicit currency amount ("₹300", "rs 300", "300 rupees", "300 rupaye")
+    m = re.search(r"(?:₹|rs\.?|inr)\s*(\d{2,5})\b", scrubbed)
+    if m:
+        return int(m.group(1)), False
+    m = re.search(r"\b(\d{2,5})\s*(?:rupaye|rupee|rupees|inr)\b", scrubbed)
     if m:
         return int(m.group(1)), False
     return None, False
