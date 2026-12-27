@@ -45,6 +45,7 @@ from app.config import (
 )
 from app.genie.controller import mint_genie_bearer, revoke_genie_bearer, sse_event, stream_chat_turn
 from app.genie.mcp_client import GenieMCPClient
+from app.genie.state import reset_temporary_constraints, resolve_effective_constraints
 from app.protocol import build_mcp_server
 from app.security import (
     SlidingWindowRateLimiter,
@@ -695,12 +696,12 @@ def create_app(
     async def rest_recommendations(
         request: Request,
         city: str | None = Query(default=None),
+        thread_id: str | None = Query(default=None),
         limit: int = Query(default=4, ge=1, le=8),
     ) -> dict[str, Any]:
         """Return real, policy-filtered time-aware picks using Asia/Kolkata time.
 
-        Works for signed-in/guest users (using saved profile) or unauthenticated homepage visitors
-        (defaulting to veg, no allergens, ₹500 budget, requested city).
+        Applies saved profile + active cart + active conversation constraints on the backend.
         """
         _reject_identity_override(request)
         user_id: str | None = None
@@ -711,6 +712,7 @@ def create_app(
 
         ctx = _ist_context(clk.now())
         display_name: str | None = None
+        eff_constraints: dict[str, Any] = {}
 
         with db.session() as sess:
             if user_id:
@@ -718,10 +720,17 @@ def create_app(
                 profile = sess.get(Profile, user_id)
                 if profile is None:
                     raise CommerceError("PROFILE_NOT_FOUND", "Profile not found.", http_status=404)
+                eff_constraints = resolve_effective_constraints(sess, user_id, thread_id)
                 eff_city = profile.city
-                eff_diet = profile.diet
-                eff_allergens = profile.allergens
-                eff_budget = profile.budget
+                eff_diet = eff_constraints["diet"]
+                eff_allergens = eff_constraints["excluded_allergens"]
+                eff_budget = int(eff_constraints["budget"])
+                eff_strict = bool(eff_constraints["budget_strict_lt"])
+                eff_eta = eff_constraints.get("max_eta_minutes")
+                eff_min_spice = eff_constraints.get("min_spice")
+                eff_max_spice = eff_constraints.get("max_spice")
+                eff_cuisine = eff_constraints.get("cuisine")
+                eff_excl_desserts = bool(ctx["exclude_desserts"] or eff_constraints.get("exclude_desserts"))
                 origin_lat, origin_lng, origin_source = cat_svc.get_user_origin(db, sess, profile)
                 if user and user.email:
                     raw_name = user.email.split("@", 1)[0].replace(".", " ").replace("_", " ").strip()
@@ -731,13 +740,19 @@ def create_app(
                 eff_diet = "veg"
                 eff_allergens = []
                 eff_budget = 500
+                eff_strict = False
+                eff_eta = None
+                eff_min_spice = None
+                eff_max_spice = None
+                eff_cuisine = None
+                eff_excl_desserts = bool(ctx["exclude_desserts"])
                 medians = db.city_medians(sess)
                 if eff_city not in medians:
                     return {**ctx, "city": eff_city, "greeting_line": f"{ctx['greeting']}!", "items": []}
                 origin_lat, origin_lng = medians[eff_city]
                 origin_source = "city_median_estimate"
 
-            from app.commerce.policy import check_dish_eligibility
+            from app.commerce.policy import budget_exceeded, check_dish_eligibility
             from app.store import Dish
 
             rests = sess.execute(
@@ -749,9 +764,11 @@ def create_app(
             picks: list[dict[str, Any]] = []
             for d in dishes:
                 r = r_map[d.restaurant_id]
-                if ctx["exclude_desserts"] and is_dessert_dish(d.name, r.cuisine):
+                if eff_excl_desserts and is_dessert_dish(d.name, r.cuisine):
                     continue
-                if d.price > eff_budget:
+                if budget_exceeded(d.price, eff_budget, eff_strict):
+                    continue
+                if eff_max_spice is not None and d.spice_level > int(eff_max_spice):
                     continue
                 eta, travel_min, prep_min, dist_km = dish_eta(origin_lat, origin_lng, r.lat, r.lng, d.prep_minutes)
                 reasons = check_dish_eligibility(
@@ -765,9 +782,13 @@ def create_app(
                     user_city=eff_city,
                     effective_diet=eff_diet,
                     excluded_allergens=eff_allergens,
+                    min_spice=eff_min_spice,
+                    max_eta_minutes=eff_eta,
+                    eta_minutes=eta,
                 )
                 if reasons:
                     continue
+                cuisine_match_boost = 0 if (not eff_cuisine or r.cuisine.lower() == str(eff_cuisine).lower()) else 1
                 cuisine_boost = 0 if (not ctx["cuisines"] or r.cuisine in ctx["cuisines"]) else 1
                 spice_boost = 0 if (ctx["max_spice"] is None or d.spice_level <= ctx["max_spice"]) else 1
                 picks.append({
@@ -787,6 +808,7 @@ def create_app(
                     "eta_minutes": eta,
                     "distance_km": dist_km,
                     "_sort": (
+                        cuisine_match_boost,
                         cuisine_boost,
                         spice_boost,
                         eta if ctx["sort_by"] == "eta" else -d.rating,
@@ -818,11 +840,34 @@ def create_app(
             "heading": ctx["heading"],
             "city": eff_city,
             "effective_diet": eff_diet,
+            "excluded_allergens": eff_allergens,
             "effective_budget": eff_budget,
+            "budget_strict_lt": eff_strict,
+            "max_eta_minutes": eff_eta,
+            "min_spice": eff_min_spice,
+            "max_spice": eff_max_spice,
+            "cuisine": eff_cuisine,
+            "has_temporary_filters": bool(eff_constraints.get("has_temporary_filters", False)),
             "origin_source": origin_source,
             "allergen_note": allergen_safety_note(eff_allergens),
             "items": selected,
         }
+
+    @app.post("/api/constraints/reset")
+    async def rest_reset_constraints(request: Request) -> dict[str, Any]:
+        """Reset temporary meal preferences while preserving permanent diet and allergen rules."""
+        user_id, _, _ = _authenticate(request, check_csrf=True)
+        body: dict[str, Any] = {}
+        try:
+            raw = await request.json()
+            if isinstance(raw, dict):
+                body = raw
+        except Exception:
+            body = {}
+        thread_id = body.get("thread_id")
+        with db.session() as sess:
+            updated = reset_temporary_constraints(sess, user_id, str(thread_id) if thread_id else None, clk)
+        return {"status": "ok", "effective_constraints": updated}
 
     # ── REST Commerce Routes (share exact same commerce functions) ────────────
 

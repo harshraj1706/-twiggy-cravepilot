@@ -97,6 +97,25 @@ export function createGenieTurnBlock(container) {
       }
       container.scrollTop = Math.min(container.scrollHeight, wrap.offsetTop - container.offsetTop - 16);
     },
+    renderReplacePrompt(details, { onReplace, onKeep }) {
+      const box = el("div", { class: "dish-card-actions" });
+      const repBtn = el("button", { class: "btn btn-primary", type: "button" }, "Replace current cart");
+      const keepBtn = el("button", { class: "btn btn-secondary", type: "button" }, "Keep existing cart");
+      repBtn.addEventListener("click", () => {
+        repBtn.disabled = true;
+        keepBtn.disabled = true;
+        onReplace(details);
+      });
+      keepBtn.addEventListener("click", () => {
+        repBtn.disabled = true;
+        keepBtn.disabled = true;
+        box.replaceChildren(el("span", { class: "dish-meta" }, "Kept your existing cart."));
+        if (onKeep) onKeep();
+      });
+      box.append(repBtn, keepBtn);
+      wrap.appendChild(box);
+      container.scrollTop = Math.min(container.scrollHeight, wrap.offsetTop - container.offsetTop - 16);
+    },
     toolStart(tool, summary) {
       toolDetails.hidden = false;
       toolCount += 1;

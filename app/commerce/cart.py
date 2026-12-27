@@ -401,20 +401,47 @@ def edit_cart(
         proposed[dish_id] = new_qty
         proposed_rest_id = cart.restaurant_id if cart.restaurant_id else dish.restaurant_id
         if proposed_rest_id != dish.restaurant_id:
+            old_r = sess.get(Restaurant, proposed_rest_id)
+            new_r = sess.get(Restaurant, dish.restaurant_id)
+            old_name = old_r.name if old_r else proposed_rest_id
+            new_name = new_r.name if new_r else dish.restaurant_id
             raise CommerceError(
                 "DIFFERENT_RESTAURANT",
-                f"Your cart has items from {proposed_rest_id}. Clear cart or swap before adding from {dish.restaurant_id}.",
+                f"Your cart has items from {old_name}. Would you like to replace your cart with {dish.name} from {new_name}, or keep your existing cart?",
                 http_status=400,
-                details={"cart_restaurant_id": proposed_rest_id, "dish_restaurant_id": dish.restaurant_id},
+                details={
+                    "cart_restaurant_id": proposed_rest_id,
+                    "cart_restaurant_name": old_name,
+                    "dish_restaurant_id": dish.restaurant_id,
+                    "dish_restaurant_name": new_name,
+                    "dish_id": dish.id,
+                    "dish_name": dish.name,
+                    "quantity": quantity,
+                    "action_required": "replace_or_keep",
+                },
             )
 
     elif action == "set":
         proposed[dish_id] = quantity
         if cart.restaurant_id and cart.restaurant_id != dish.restaurant_id and any(k != dish_id for k in proposed):
+            old_r = sess.get(Restaurant, cart.restaurant_id)
+            new_r = sess.get(Restaurant, dish.restaurant_id)
+            old_name = old_r.name if old_r else cart.restaurant_id
+            new_name = new_r.name if new_r else dish.restaurant_id
             raise CommerceError(
                 "DIFFERENT_RESTAURANT",
-                f"Your cart has items from {cart.restaurant_id}. Cannot set dish from {dish.restaurant_id}.",
+                f"Your cart has items from {old_name}. Would you like to replace your cart with {dish.name} from {new_name}, or keep your existing cart?",
                 http_status=400,
+                details={
+                    "cart_restaurant_id": cart.restaurant_id,
+                    "cart_restaurant_name": old_name,
+                    "dish_restaurant_id": dish.restaurant_id,
+                    "dish_restaurant_name": new_name,
+                    "dish_id": dish.id,
+                    "dish_name": dish.name,
+                    "quantity": quantity,
+                    "action_required": "replace_or_keep",
+                },
             )
         proposed_rest_id = dish.restaurant_id if len(proposed) == 1 else (cart.restaurant_id or dish.restaurant_id)
 
@@ -490,3 +517,76 @@ def edit_cart(
 
 def rows_map(rows: list[CartLine]) -> dict[str, int]:
     return {r.dish_id: r.qty for r in rows}
+
+
+def replace_cart(
+    db: Database,
+    sess: Session,
+    clock: Clock,
+    *,
+    user_id: str,
+    dish_id: str,
+    quantity: int = 1,
+    constraints: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Atomically replace the entire cart with one validated dish.
+
+    Preserves the original cart completely if the proposed replacement fails ANY policy check.
+    """
+    if not isinstance(quantity, int) or isinstance(quantity, bool) or not (1 <= quantity <= 99):
+        raise CommerceError(
+            "INVALID_QUANTITY",
+            "Quantity must be a strict integer between 1 and 99.",
+            http_status=400,
+        )
+
+    db.begin_immediate(sess, user_id)
+
+    profile = sess.get(Profile, user_id)
+    if profile is None:
+        raise CommerceError("PROFILE_NOT_FOUND", "User profile not found.", http_status=404)
+
+    cart = _get_or_create_cart(sess, user_id, clock)
+    dish = sess.get(Dish, dish_id)
+    if dish is None:
+        raise CommerceError("DISH_NOT_FOUND", f"Dish '{dish_id}' not found.", http_status=404)
+
+    # Preserve safety rules (diet intersection, allergen union) when replacing cart!
+    existing_c = cart.constraints or {}
+    safety_base: dict[str, Any] = {}
+    if existing_c.get("diet"):
+        safety_base["diet"] = existing_c["diet"]
+    if existing_c.get("exclude_allergens"):
+        safety_base["exclude_allergens"] = list(existing_c["exclude_allergens"])
+    proposed_constraints = _merge_constraints(profile, safety_base, constraints)
+
+    proposed = {dish_id: quantity}
+    snapshot = build_cart_snapshot(
+        db,
+        sess,
+        user_id=user_id,
+        proposed_lines=proposed,
+        proposed_restaurant_id=dish.restaurant_id,
+        proposed_constraints=proposed_constraints,
+        version_override=cart.version + 1,
+    )
+    if snapshot["blockers"]:
+        raise _first_blocker_error(
+            snapshot["blockers"],
+            total=snapshot["total"],
+            budget=snapshot["effective_limits"]["budget"],
+            strict_lt=snapshot["effective_limits"]["budget_strict_lt"],
+        )
+
+    # Validation passed -> replace cart atomically
+    sess.execute(delete(CartLine).where(CartLine.user_id == user_id))
+    sess.add(CartLine(user_id=user_id, dish_id=dish_id, qty=quantity))
+    now = clock.now()
+    cart.restaurant_id = dish.restaurant_id
+    cart.constraints = proposed_constraints
+    cart.version += 1
+    cart.updated_at = now
+    invalidate_active_previews(sess, user_id, "CART_MODIFIED", now)
+    sess.commit()
+
+    return build_cart_snapshot(db, sess, user_id=user_id)

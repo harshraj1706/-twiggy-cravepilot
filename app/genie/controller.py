@@ -18,6 +18,8 @@ from typing import Any, AsyncIterator
 
 from sqlalchemy import select
 
+from app.commerce import cart as cart_svc
+from app.commerce.errors import CommerceError
 from app.commerce.policy import allergen_safety_note, is_dessert_dish, normalize_diet
 from app.config import Clock, Settings, ensure_utc
 from app.genie.llm import call_groq_interpret
@@ -27,6 +29,7 @@ from app.genie.state import (
     ThreadState,
     check_and_record_turn_id,
     load_thread_state,
+    merge_thread_constraints,
     save_thread_state,
 )
 from app.security import generate_token, hash_token
@@ -47,6 +50,75 @@ def _get_user_lock(user_id: str) -> asyncio.Lock:
 def sse_event(event: str, data: dict[str, Any]) -> str:
     """Format a single SSE frame."""
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _format_budget_phrase(total: int, effective_limits: dict[str, Any] | None, fallback_budget: int) -> str:
+    """Single source of truth for displaying remaining budget against the active limit."""
+    limits = effective_limits or {}
+    cap = int(limits.get("budget") or fallback_budget)
+    strict_lt = bool(limits.get("budget_strict_lt", False))
+    saved_cap = int(limits.get("saved_budget") or fallback_budget)
+    diff = cap - int(total)
+    if strict_lt:
+        if diff > 0:
+            return f"₹{diff} below your ₹{cap} limit"
+        return f"₹{abs(diff) + 1} over your under-₹{cap} limit"
+    label = "limit" if cap < saved_cap else "budget"
+    if diff >= 0:
+        return f"₹{diff} left in your ₹{cap} {label}"
+    return f"₹{abs(diff)} over your ₹{cap} {label}"
+
+
+def _friendly_error_message(code: str | None, raw_message: str | None, details: dict[str, Any] | None = None) -> str:
+    """Translate internal commerce codes into clear, polite conversational sentences."""
+    c = (code or "").upper()
+    d = details or {}
+    msg = (raw_message or "").strip()
+
+    if c == "DIFFERENT_RESTAURANT":
+        old_n = d.get("cart_restaurant_name") or d.get("cart_restaurant_id") or "another restaurant"
+        new_n = d.get("dish_restaurant_name") or d.get("dish_restaurant_id") or "this restaurant"
+        dish_n = d.get("dish_name") or "this dish"
+        return (
+            f"Your cart currently has items from {old_n}. "
+            f"Would you like to replace your cart with {dish_n} from {new_n}, or keep your existing cart?"
+        )
+    if c == "ALLERGEN_CONFLICT":
+        return "I couldn't add that dish because it conflicts with your active allergen exclusion. Menu labels help filter dishes, though zero cross-contact cannot be guaranteed."
+    if c == "DIET_VIOLATION":
+        return "I couldn't add that dish because it doesn't match your active dietary preference."
+    if c == "BUDGET_EXCEEDED":
+        budget = d.get("budget")
+        gap = d.get("gap")
+        if budget is not None and gap is not None:
+            return f"I kept your cart unchanged because that would exceed your ₹{budget} limit by ₹{gap}."
+        return "I kept your cart unchanged because that exceeds your active budget limit."
+    if c == "RESTAURANT_CLOSED":
+        return "That restaurant is currently closed and cannot take orders right now."
+    if c == "CITY_MISMATCH":
+        return "That restaurant is outside your active delivery city."
+    if c == "ETA_EXCEEDS_MAX":
+        return "That change exceeds your active delivery time limit, so I kept your cart unchanged."
+    if c == "EXPIRED_PREVIEW":
+        return "That order preview has expired (5-minute window). Please review your cart again before confirming."
+    if c == "STALE_PREVIEW":
+        return "Your cart or profile changed after the last review, so please review the updated preview before ordering."
+    if c == "ALREADY_USED":
+        return "That confirmation was already used and cannot place a duplicate order."
+    if c == "TOO_LATE":
+        return "This order is already being prepared and can no longer be cancelled."
+    if c == "ORDER_NOT_FOUND":
+        return "I couldn't find that order under your account."
+    if c == "EMPTY_CART":
+        return "Your cart is empty. Add a dish first before reviewing your order."
+    if c == "INVALID_QUANTITY":
+        return "Please choose a whole quantity between 1 and 99."
+    # Strip any internal "CODE: " prefix or JSON wrapper for fallback messages
+    if msg.startswith("Error executing tool"):
+        return "I couldn't complete that change. Your existing cart was kept unchanged."
+    cleaned = re.sub(r"^[A-Z0-9_]+:\s*", "", msg)
+    cleaned = re.sub(r"^D\d{4}:\s*[A-Z0-9_]+:\s*", "", cleaned)
+    return cleaned or "I couldn't complete that change. Please try again."
 
 
 def _safe_preview_payload(preview_data: dict[str, Any]) -> dict[str, Any]:
@@ -339,9 +411,11 @@ async def stream_chat_turn(
                         frames.append(sse_event("options", {"items": options}))
                     frames.append(sse_event("preview", _safe_preview_payload(p_out.data)))
 
-                    total = p_out.data.get("total", 0)
+                    total = int(p_out.data.get("total", 0))
                     eta = p_out.data.get("eta_minutes", 0)
-                    rem = max(0, profile_budget - int(total))
+                    cart_snap = p_out.data.get("cart") or {}
+                    eff_limits = cart_snap.get("effective_limits") or {}
+                    budget_phrase = _format_budget_phrase(total, eff_limits, profile_budget)
                     hv_note = (
                         f" Note: totals above ₹{settings.high_value_threshold} require a second confirmation."
                         if p_out.data.get("requires_second_confirmation")
@@ -349,7 +423,7 @@ async def stream_chat_turn(
                     )
                     reply = (
                         f"{prefix_msg}"
-                        f"Total ₹{total} (₹{rem} left in your ₹{profile_budget} budget), "
+                        f"Total ₹{total}. {budget_phrase[0].upper() + budget_phrase[1:]}, "
                         f"estimated delivery in {eta} min.{hv_note} "
                         f"Place this order for ₹{total}?"
                     ).strip()
@@ -383,6 +457,45 @@ async def stream_chat_turn(
                         yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
                         return
 
+                    if act == "replace_cart":
+                        state.clear_review()
+                        dish_id = str(ui_action.get("dish_id") or "")
+                        try:
+                            qty = int(ui_action.get("quantity", 1))
+                        except (TypeError, ValueError):
+                            qty = 1
+                        try:
+                            with db.session() as sess:
+                                new_cart = cart_svc.replace_cart(
+                                    db,
+                                    sess,
+                                    clock,
+                                    user_id=user_id,
+                                    dish_id=dish_id,
+                                    quantity=qty,
+                                    constraints=state.current_constraints or None,
+                                )
+                        except CommerceError as err:
+                            friendly = _friendly_error_message(err.code, err.message, err.details)
+                            yield sse_event("error", {"code": err.code, "message": friendly, "details": err.details})
+                            yield sse_event("text_delta", {"delta": f"I kept your existing cart unchanged. {friendly}"})
+                            _, rframes = await refresh_and_emit_cart()
+                            for f in rframes:
+                                yield f
+                            save_state()
+                            yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
+                            return
+
+                        state.focused_dish_id = dish_id
+                        state.focused_restaurant_id = new_cart.get("restaurant_id")
+                        state.cart_version = int(new_cart.get("version", state.cart_version))
+                        yield sse_event("cart", new_cart)
+                        _, pframes = await build_and_emit_preview(f"Replaced your cart with items from {new_cart.get('restaurant_name')}. ")
+                        for f in pframes:
+                            yield f
+                        yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
+                        return
+
                     if act in ("add_dish", "set_qty", "remove_dish", "swap_dish"):
                         state.clear_review()
                         dish_id = str(ui_action.get("dish_id") or "")
@@ -392,19 +505,25 @@ async def stream_chat_turn(
                         except (TypeError, ValueError):
                             qty = 1
                         mcp_args: dict[str, Any] = {"dish_id": dish_id}
+                        # Always attach active safety + conversation constraints (Bug 5: chat-only allergies!)
+                        active_c = _cart_safe_constraints(state.current_constraints)
                         if act == "add_dish":
                             mcp_args["action"] = "add"
-                            if state.current_constraints:
-                                mcp_args["constraints"] = state.current_constraints
+                            if active_c:
+                                mcp_args["constraints"] = active_c
                             mcp_args["quantity"] = qty
                         elif act == "set_qty":
                             mcp_args["action"] = "set"
+                            if active_c:
+                                mcp_args["constraints"] = active_c
                             mcp_args["quantity"] = qty
                         elif act == "remove_dish":
                             mcp_args["action"] = "remove"
                         elif act == "swap_dish":
                             mcp_args["action"] = "swap"
                             mcp_args["replace_dish_id"] = str(ui_action.get("replace_dish_id") or "")
+                            if active_c:
+                                mcp_args["constraints"] = active_c
                             mcp_args["quantity"] = qty
                         if ui_action.get("expected_version") is not None:
                             mcp_args["expected_version"] = int(ui_action["expected_version"])
@@ -413,8 +532,10 @@ async def stream_chat_turn(
                         for f in frames:
                             yield f
                         if not c_out.ok:
-                            yield sse_event("error", {"code": c_out.error_code or "CART_ERROR", "message": c_out.error_message or "Could not update cart."})
-                            yield sse_event("text_delta", {"delta": c_out.error_message or "Could not update your cart."})
+                            details = c_out.data.get("details") or {}
+                            friendly = _friendly_error_message(c_out.error_code, c_out.error_message, details)
+                            yield sse_event("error", {"code": c_out.error_code or "CART_ERROR", "message": friendly, "details": details})
+                            yield sse_event("text_delta", {"delta": friendly})
                             _, rframes = await refresh_and_emit_cart()
                             for f in rframes:
                                 yield f
@@ -521,6 +642,55 @@ async def stream_chat_turn(
                     yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
                     return
 
+                # ── 2b) Immediately persist chat-only safety restrictions (Bug 5) ──
+                if parsed.exclude_allergens or (parsed.diet and parsed.intent not in ("swap", "clear_cart")):
+                    safety_incoming: dict[str, Any] = {}
+                    if parsed.exclude_allergens:
+                        safety_incoming["exclude_allergens"] = parsed.exclude_allergens
+                    if parsed.diet:
+                        safety_incoming["diet"] = parsed.diet
+                    state.current_constraints = merge_thread_constraints(state.current_constraints, safety_incoming)
+                    save_state()
+                    yield sse_event("constraints", {"current_constraints": state.current_constraints})
+
+                    # Pure safety statement (e.g. "I am allergic to peanuts.") without dish/cuisine/order request
+                    is_pure_safety_statement = (
+                        not parsed.dish_terms
+                        and not parsed.cuisine
+                        and not parsed.restaurant_name
+                        and not parsed.restaurant_id
+                        and not parsed.dish_id
+                        and parsed.budget is None
+                        and parsed.max_eta_minutes is None
+                        and parsed.min_spice is None
+                        and parsed.max_spice is None
+                        and not parsed.meal_time
+                        and not parsed.wants_dessert
+                        and parsed.intent not in ("swap", "modify_qty", "clear_cart", "show_alternatives", "explain_recommendation", "view_cart", "track_order", "cancel_order", "repeat_usual")
+                    )
+                    if is_pure_safety_statement:
+                        cart_data, cframes = await refresh_and_emit_cart()
+                        for f in cframes:
+                            yield f
+                        excl_list = state.current_constraints.get("exclude_allergens") or []
+                        diet_val = state.current_constraints.get("diet")
+                        conflicts = []
+                        for it in (cart_data or {}).get("items") or []:
+                            overlap = sorted(set(it.get("allergens") or []) & set(excl_list))
+                            if overlap:
+                                conflicts.append(f"{it['name']} (contains {', '.join(overlap)})")
+                        parts = []
+                        if excl_list:
+                            parts.append(f"Got it — I've added {', '.join(excl_list)} to your active exclusions for this session.")
+                        if diet_val:
+                            parts.append(f"Your active diet filter is set to {diet_val}.")
+                        if conflicts:
+                            parts.append(f"Warning: your cart currently has {', '.join(conflicts)}. Remove or swap it before ordering.")
+                        parts.append(allergen_safety_note(excl_list))
+                        yield sse_event("text_delta", {"delta": " ".join(parts)})
+                        yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
+                        return
+
                 # ── 3) Handle utility intents (view/clear cart, alternatives, explain, track, cancel, repeat usual) ──
                 if parsed.intent == "clear_cart":
                     cart_data, frames = await refresh_and_emit_cart()
@@ -556,10 +726,11 @@ async def stream_chat_turn(
                         algs = it.get("allergens") or []
                         alg_str = f"contains {', '.join(algs)}" if algs else "no tracked allergens listed"
                         jain_str = ", Jain-friendly" if it.get("jain_friendly") else ""
+                        b_phrase = _format_budget_phrase(int(cart_data.get("total", it["unit_price"])), cart_data.get("effective_limits"), profile_budget)
                         reply = (
                             f"I recommended {it['name']} ({it['dish_id']}) from {cart_data.get('restaurant_name', '')} because "
                             f"it has a {it['rating']} dish rating, spice level {it['spice_level']}/5, {it['veg_type']}{jain_str}, "
-                            f"{alg_str}, costs ₹{it['unit_price']} (within your ₹{profile_budget} budget), and has an estimated ETA of "
+                            f"{alg_str}, costs ₹{it['unit_price']} ({b_phrase}), and has an estimated ETA of "
                             f"{cart_data.get('eta_minutes', 0)} min ({it['prep_minutes']}m prep + {cart_data.get('travel_minutes', 0)}m travel). "
                             "Note: menu labels cannot guarantee zero kitchen cross-contact."
                         )
@@ -571,24 +742,39 @@ async def stream_chat_turn(
 
                 if parsed.intent == "show_alternatives":
                     saved_c = state.current_constraints or {}
-                    alt_args: dict[str, Any] = {"quantity": 1, "limit": 8}
+                    qty_ctx = int(saved_c.get("quantity") or 1)
+                    alt_args: dict[str, Any] = {"quantity": qty_ctx, "limit": 20}
                     if saved_c.get("diet"):
                         alt_args["diet"] = saved_c["diet"]
                     if saved_c.get("exclude_allergens"):
                         alt_args["exclude_allergens"] = saved_c["exclude_allergens"]
-                    if saved_c.get("max_total"):
+                    if saved_c.get("max_total") is not None:
                         cap = int(saved_c["max_total"])
                         alt_args["max_total"] = cap - 1 if saved_c.get("max_total_strict") and cap > 1 else cap
-                    if saved_c.get("max_eta_minutes"):
+                    if saved_c.get("max_eta_minutes") is not None:
                         alt_args["max_eta_minutes"] = int(saved_c["max_eta_minutes"])
+                    if saved_c.get("min_spice") is not None:
+                        alt_args["min_spice"] = int(saved_c["min_spice"])
+                    if saved_c.get("cuisine"):
+                        alt_args["cuisine"] = saved_c["cuisine"]
+                    # Preserve savory/non-dessert context unless user explicitly wanted dessert
+                    if saved_c.get("exclude_desserts"):
+                        alt_args["exclude_desserts"] = True
                     s_out, s_frames = await call_mcp("search_restaurants", alt_args)
                     for f in s_frames:
                         yield f
                     if not s_out.ok:
-                        yield sse_event("text_delta", {"delta": s_out.error_message or "Could not load alternatives."})
+                        friendly = _friendly_error_message(s_out.error_code, s_out.error_message, s_out.data.get("details"))
+                        yield sse_event("text_delta", {"delta": friendly})
                         yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
                         return
-                    all_opts = _flatten_top_options(s_out.data, qty=1, limit=12)
+                    all_opts = _flatten_top_options(s_out.data, qty=qty_ctx, limit=50)
+                    # Honor max_spice & non-dessert context explicitly on returned alternatives (Bug 3!)
+                    if saved_c.get("max_spice") is not None:
+                        max_sp = int(saved_c["max_spice"])
+                        all_opts = [o for o in all_opts if int(o["spice_level"]) <= max_sp]
+                    if saved_c.get("exclude_desserts"):
+                        all_opts = [o for o in all_opts if not is_dessert_dish(o["name"], o["cuisine"])]
                     alts = [o for o in all_opts if o["dish_id"] != state.focused_dish_id][:3]
                     if not alts:
                         alts = all_opts[:3]
@@ -596,8 +782,8 @@ async def stream_chat_turn(
                         yield sse_event("text_delta", {"delta": "No other eligible options matched your active limits."})
                     else:
                         yield sse_event("options", {"items": alts, "labelled_alternatives": True})
-                        lines = [f"{i+1}. {o['name']} ({o['dish_id']}) at {o['restaurant_name']} — ₹{o['price']}, rating {o['rating']}, est. ETA {o['eta_minutes']} min" for i, o in enumerate(alts)]
-                        yield sse_event("text_delta", {"delta": "Here are other eligible options (not added to cart):\n" + "\n".join(lines)})
+                        lines = [f"{i+1}. {o['name']} ({o['dish_id']}) at {o['restaurant_name']} — ₹{o['price']}, rating {o['rating']}, spice {o['spice_level']}/5, est. ETA {o['eta_minutes']} min" for i, o in enumerate(alts)]
+                        yield sse_event("text_delta", {"delta": "Here are other eligible options matching your active preferences (not added to cart):\n" + "\n".join(lines)})
                     yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
                     return
 
@@ -903,6 +1089,13 @@ async def stream_chat_turn(
                         return
 
                     state.focused_dish_id = chosen["dish_id"]
+                    # Update active conversation constraints so show_alternatives & Explore stay aligned (Bug 1 & Bug 3!)
+                    state.current_constraints = merge_thread_constraints(
+                        state.current_constraints,
+                        new_constraints,
+                        replace_spice=bool(parsed.wants_less_spicy or parsed.wants_more_spicy),
+                    )
+                    yield sse_event("constraints", {"current_constraints": state.current_constraints})
                     yield sse_event("cart", c_out.data)
                     prefix = (
                         f"Swapped {target_line['name']} (spice {old_spice}/5) to "
@@ -952,24 +1145,29 @@ async def stream_chat_turn(
                 # ── 8) Direct Dish ID order ──
                 if parsed.dish_id:
                     qty = parsed.quantity or 1
-                    constraints = _constraints_from_parsed(parsed)
+                    merged_c = merge_thread_constraints(state.current_constraints, _constraints_from_parsed(parsed))
+                    safe_c = _cart_safe_constraints(merged_c)
                     c_out, c_frames = await call_mcp("add_to_cart", {
                         "dish_id": parsed.dish_id,
                         "quantity": qty,
                         "action": "add",
-                        "constraints": constraints or None,
+                        "constraints": safe_c or None,
                     })
                     for f in c_frames:
                         yield f
                     if not c_out.ok:
-                        yield sse_event("error", {"code": c_out.error_code or "CART_ERROR", "message": c_out.error_message or "Could not add dish."})
-                        yield sse_event("text_delta", {"delta": c_out.error_message or "Could not add that dish."})
+                        details = c_out.data.get("details") or {}
+                        friendly = _friendly_error_message(c_out.error_code, c_out.error_message, details)
+                        yield sse_event("error", {"code": c_out.error_code or "CART_ERROR", "message": friendly, "details": details})
+                        yield sse_event("text_delta", {"delta": friendly})
                         yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
                         return
                     state.focused_dish_id = parsed.dish_id
                     state.focused_restaurant_id = c_out.data.get("restaurant_id")
+                    state.current_constraints = merged_c
+                    yield sse_event("constraints", {"current_constraints": state.current_constraints})
                     yield sse_event("cart", c_out.data)
-                    _, pframes = await build_and_emit_preview(f"Added {qty}× {parsed.dish_id}. ")
+                    _, pframes = await build_and_emit_preview(f"Added {qty}× {c_out.data['items'][0]['name'] if c_out.data.get('items') else parsed.dish_id}. ")
                     for f in pframes:
                         yield f
                     yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
@@ -1004,6 +1202,8 @@ async def stream_chat_turn(
                 # ── 10) General search / allergen-conflict / browse / explicit order ──
                 qty = parsed.quantity or 1
                 query_str = " ".join(parsed.dish_terms) if parsed.dish_terms else None
+                # Always preserve active chat-only safety exclusions & stricter diet in search (Bug 5!)
+                merged_search_c = merge_thread_constraints(state.current_constraints, _constraints_from_parsed(parsed))
                 search_args: dict[str, Any] = {
                     "quantity": qty,
                     "limit": 50 if parsed.sort_by in ("eta", "price") else 10,
@@ -1012,18 +1212,22 @@ async def stream_chat_turn(
                     search_args["query"] = query_str
                 if parsed.cuisine:
                     search_args["cuisine"] = parsed.cuisine
-                if parsed.diet:
-                    search_args["diet"] = parsed.diet
-                if parsed.exclude_allergens:
-                    search_args["exclude_allergens"] = parsed.exclude_allergens
+                if merged_search_c.get("diet"):
+                    search_args["diet"] = merged_search_c["diet"]
+                if merged_search_c.get("exclude_allergens"):
+                    search_args["exclude_allergens"] = merged_search_c["exclude_allergens"]
                 if parsed.budget is not None:
-                    # Apply strict_lt locally via budget - 1? Better: pass max_total and let cart enforce strict_lt accurately
                     search_args["max_total"] = parsed.budget - 1 if parsed.budget_strict_lt and parsed.budget > 1 else parsed.budget
                 if parsed.max_eta_minutes is not None:
                     search_args["max_eta_minutes"] = parsed.max_eta_minutes
                 if parsed.min_spice is not None:
                     search_args["min_spice"] = parsed.min_spice
-                if parsed.meal_time == "dinner" and not parsed.wants_dessert:
+                # Exclude desserts for savory/main meals unless user explicitly requested dessert
+                wants_savory_ctx = bool(
+                    not parsed.wants_dessert
+                    and (parsed.meal_time in ("dinner", "lunch", "breakfast") or parsed.min_spice is not None)
+                )
+                if wants_savory_ctx:
                     search_args["exclude_desserts"] = True
 
                 s_out, s_frames = await call_mcp("search_restaurants", search_args)
@@ -1122,7 +1326,19 @@ async def stream_chat_turn(
 
                 # We have valid safe matches!
                 state.last_ranked_ids = [{"dish_id": o["dish_id"], "restaurant_id": o["restaurant_id"]} for o in options]
-                state.current_constraints = _constraints_from_parsed(parsed)
+                incoming_c = _constraints_from_parsed(parsed)
+                if wants_savory_ctx:
+                    incoming_c["exclude_desserts"] = True
+                elif parsed.wants_dessert:
+                    incoming_c["exclude_desserts"] = False
+                if parsed.cuisine:
+                    incoming_c["cuisine"] = parsed.cuisine
+                state.current_constraints = merge_thread_constraints(
+                    state.current_constraints,
+                    incoming_c,
+                    replace_spice=bool(parsed.min_spice is not None or parsed.max_spice is not None),
+                )
+                yield sse_event("constraints", {"current_constraints": state.current_constraints})
 
                 # For browse requests, show up to 3 ranked choices with reasons; DO NOT add unasked!
                 if not parsed.explicit_order:
@@ -1146,7 +1362,7 @@ async def stream_chat_turn(
 
                 # Explicit order request -> add top ranked eligible match & preview, then WAIT for approval!
                 best = options[0]
-                constraints = _constraints_from_parsed(parsed)
+                constraints = _cart_safe_constraints(state.current_constraints)
                 c_out, c_frames = await call_mcp("add_to_cart", {
                     "dish_id": best["dish_id"],
                     "quantity": qty,
@@ -1156,10 +1372,11 @@ async def stream_chat_turn(
                 for f in c_frames:
                     yield f
                 if not c_out.ok:
-                    # If cart already had items from another restaurant, show options and ask instead of wiping cart!
+                    details = c_out.data.get("details") or {}
+                    friendly = _friendly_error_message(c_out.error_code, c_out.error_message, details)
                     yield sse_event("options", {"items": options})
-                    yield sse_event("error", {"code": c_out.error_code or "CART_ERROR", "message": c_out.error_message or "Could not add dish."})
-                    yield sse_event("text_delta", {"delta": f"I kept your current cart unchanged: {c_out.error_message}"})
+                    yield sse_event("error", {"code": c_out.error_code or "CART_ERROR", "message": friendly, "details": details})
+                    yield sse_event("text_delta", {"delta": friendly})
                     yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
                     return
 
@@ -1255,6 +1472,14 @@ async def _handle_place_outcome(
     yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
 
 
+def _cart_safe_constraints(constraints: dict[str, Any] | None) -> dict[str, Any]:
+    """Extract only keys accepted by CartConstraintsInput (keeps Pydantic strict schema happy)."""
+    if not constraints:
+        return {}
+    allowed = ("diet", "veg", "exclude_allergens", "max_total", "max_total_strict", "max_eta_minutes", "min_spice", "max_spice")
+    return {k: v for k, v in constraints.items() if k in allowed and v is not None}
+
+
 def _constraints_from_parsed(parsed: ParsedRequest) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if parsed.diet:
@@ -1270,4 +1495,10 @@ def _constraints_from_parsed(parsed: ParsedRequest) -> dict[str, Any]:
         out["min_spice"] = parsed.min_spice
     if parsed.max_spice is not None:
         out["max_spice"] = parsed.max_spice
+    if parsed.cuisine:
+        out["cuisine"] = parsed.cuisine
+    if parsed.meal_time:
+        out["meal_time"] = parsed.meal_time
+    if parsed.quantity:
+        out["quantity"] = parsed.quantity
     return out

@@ -10,8 +10,9 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.commerce.policy import effective_budget, intersect_diet, union_allergens
 from app.config import Clock, ensure_utc
-from app.store import ConversationState, TurnDedup
+from app.store import Cart, ConversationState, Profile, TurnDedup
 
 
 @dataclass
@@ -148,3 +149,209 @@ def check_and_record_turn_id(
     )
     sess.commit()
     return False
+
+
+# Temporary meal preferences that may be reset without weakening permanent safety rules.
+TEMPORARY_CONSTRAINT_KEYS = (
+    "max_total",
+    "max_total_strict",
+    "max_eta_minutes",
+    "min_spice",
+    "max_spice",
+    "cuisine",
+    "exclude_desserts",
+    "meal_time",
+    "dish_terms",
+    "quantity",
+)
+
+
+def merge_thread_constraints(
+    existing: dict[str, Any] | None,
+    incoming: dict[str, Any] | None,
+    *,
+    replace_spice: bool = False,
+) -> dict[str, Any]:
+    """Merge conversation constraints conservatively.
+
+    Safety rules (diet intersection, allergen union) are ALWAYS preserved/strengthened.
+    Temporary meal preferences update cleanly when explicitly changed.
+    """
+    merged = dict(existing or {})
+    if not incoming:
+        return merged
+
+    if incoming.get("diet"):
+        base_d = merged.get("diet")
+        merged["diet"] = intersect_diet(str(base_d), str(incoming["diet"])) if base_d else str(incoming["diet"])
+
+    if incoming.get("exclude_allergens"):
+        merged["exclude_allergens"] = union_allergens(
+            merged.get("exclude_allergens") or [], list(incoming["exclude_allergens"])
+        )
+
+    if incoming.get("max_total") is not None:
+        merged["max_total"] = int(incoming["max_total"])
+        merged["max_total_strict"] = bool(incoming.get("max_total_strict", False))
+
+    if incoming.get("max_eta_minutes") is not None:
+        merged["max_eta_minutes"] = int(incoming["max_eta_minutes"])
+
+    if replace_spice:
+        merged.pop("min_spice", None)
+        merged.pop("max_spice", None)
+
+    if incoming.get("min_spice") is not None:
+        merged["min_spice"] = int(incoming["min_spice"])
+        if merged.get("max_spice") is not None and merged["max_spice"] < merged["min_spice"]:
+            merged.pop("max_spice", None)
+
+    if incoming.get("max_spice") is not None:
+        merged["max_spice"] = int(incoming["max_spice"])
+        if merged.get("min_spice") is not None and merged["min_spice"] > merged["max_spice"]:
+            merged.pop("min_spice", None)
+
+    for key in ("cuisine", "exclude_desserts", "meal_time", "dish_terms", "quantity"):
+        if key in incoming and incoming[key] is not None:
+            merged[key] = incoming[key]
+
+    return merged
+
+
+def resolve_effective_constraints(
+    sess: Session,
+    user_id: str,
+    thread_id: str | None = None,
+) -> dict[str, Any]:
+    """Single source of truth combining Profile + active Cart + active ConversationState constraints."""
+    profile = sess.get(Profile, user_id)
+    if profile is None:
+        return {}
+
+    cart = sess.get(Cart, user_id)
+    cart_c = cart.constraints if (cart and cart.restaurant_id) else {}
+
+    thread_c: dict[str, Any] = {}
+    if thread_id:
+        row = sess.execute(
+            select(ConversationState).where(
+                ConversationState.user_id == user_id,
+                ConversationState.thread_id == thread_id,
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            try:
+                thread_c = dict(json.loads(row.state_json or "{}").get("current_constraints") or {})
+            except ValueError:
+                thread_c = {}
+    else:
+        latest = sess.execute(
+            select(ConversationState)
+            .where(ConversationState.user_id == user_id)
+            .order_by(ConversationState.updated_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if latest is not None:
+            try:
+                thread_c = dict(json.loads(latest.state_json or "{}").get("current_constraints") or {})
+            except ValueError:
+                thread_c = {}
+
+    eff_diet = profile.diet
+    if cart_c.get("diet"):
+        eff_diet = intersect_diet(eff_diet, str(cart_c["diet"]))
+    if thread_c.get("diet"):
+        eff_diet = intersect_diet(eff_diet, str(thread_c["diet"]))
+
+    req_algs: list[str] = []
+    if cart_c.get("exclude_allergens"):
+        req_algs.extend(cart_c["exclude_allergens"])
+    if thread_c.get("exclude_allergens"):
+        req_algs.extend(thread_c["exclude_allergens"])
+    eff_allergens = union_allergens(profile.allergens, req_algs)
+
+    cap = int(profile.budget)
+    strict_lt = False
+    for src in (cart_c, thread_c):
+        if src.get("max_total") is not None:
+            new_cap, new_strict = effective_budget(
+                cap, int(src["max_total"]), bool(src.get("max_total_strict", False))
+            )
+            if new_cap < cap:
+                cap, strict_lt = new_cap, new_strict
+            elif new_cap == cap:
+                strict_lt = strict_lt or new_strict
+
+    max_eta: int | None = None
+    for src in (cart_c, thread_c):
+        if src.get("max_eta_minutes") is not None:
+            val = int(src["max_eta_minutes"])
+            max_eta = val if max_eta is None else min(max_eta, val)
+
+    # Prefer latest active conversation spice/cuisine/meal context, falling back to cart
+    min_spice = thread_c.get("min_spice") if thread_c.get("min_spice") is not None else cart_c.get("min_spice")
+    max_spice = thread_c.get("max_spice") if thread_c.get("max_spice") is not None else cart_c.get("max_spice")
+    if min_spice is not None and max_spice is not None and int(min_spice) > int(max_spice):
+        min_spice = None
+
+    has_temporary = any(
+        thread_c.get(k) is not None for k in TEMPORARY_CONSTRAINT_KEYS
+    ) or (cap < int(profile.budget)) or strict_lt or (max_eta is not None) or (min_spice is not None) or (max_spice is not None)
+
+    return {
+        "diet": eff_diet,
+        "excluded_allergens": eff_allergens,
+        "budget": cap,
+        "saved_budget": int(profile.budget),
+        "budget_strict_lt": strict_lt,
+        "max_eta_minutes": max_eta,
+        "min_spice": int(min_spice) if min_spice is not None else None,
+        "max_spice": int(max_spice) if max_spice is not None else None,
+        "cuisine": thread_c.get("cuisine"),
+        "exclude_desserts": bool(thread_c.get("exclude_desserts", False)),
+        "meal_time": thread_c.get("meal_time"),
+        "has_temporary_filters": has_temporary,
+    }
+
+
+def reset_temporary_constraints(
+    sess: Session,
+    user_id: str,
+    thread_id: str | None,
+    clock: Clock,
+) -> dict[str, Any]:
+    """Clear temporary meal filters while strictly preserving diet and allergen exclusions."""
+    q = select(ConversationState).where(ConversationState.user_id == user_id)
+    if thread_id:
+        q = q.where(ConversationState.thread_id == thread_id)
+    rows = sess.execute(q).scalars().all()
+    now = clock.now()
+    for row in rows:
+        try:
+            data = json.loads(row.state_json or "{}")
+        except ValueError:
+            data = {}
+        cur = dict(data.get("current_constraints") or {})
+        preserved: dict[str, Any] = {}
+        if cur.get("diet"):
+            preserved["diet"] = cur["diet"]
+        if cur.get("exclude_allergens"):
+            preserved["exclude_allergens"] = cur["exclude_allergens"]
+        data["current_constraints"] = preserved
+        row.state_json = json.dumps(data)
+        row.updated_at = now
+
+    # Also clear temporary meal preferences from Cart.constraints while preserving safety rules
+    cart = sess.get(Cart, user_id)
+    if cart is not None:
+        cart_c = cart.constraints or {}
+        preserved_cart: dict[str, Any] = {}
+        if cart_c.get("diet"):
+            preserved_cart["diet"] = cart_c["diet"]
+        if cart_c.get("exclude_allergens"):
+            preserved_cart["exclude_allergens"] = cart_c["exclude_allergens"]
+        cart.constraints = preserved_cart
+        cart.updated_at = now
+
+    sess.commit()
+    return resolve_effective_constraints(sess, user_id, thread_id)

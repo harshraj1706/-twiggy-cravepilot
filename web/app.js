@@ -280,8 +280,22 @@ async function runChatTurn(text, uiAction) {
         } else if (eventName === "error") {
           state.errorMsg = payload.message || "Something went wrong.";
           turnBlock.setError(state.errorMsg);
+          if (payload.code === "DIFFERENT_RESTAURANT" && payload.details && payload.details.dish_id) {
+            turnBlock.renderReplacePrompt(payload.details, {
+              onReplace: (details) => {
+                runChatTurn("", {
+                  type: "replace_cart",
+                  dish_id: details.dish_id,
+                  quantity: details.quantity || 1,
+                });
+              },
+              onKeep: () => announce("Kept your existing cart."),
+            });
+          }
           announce(state.errorMsg);
           renderAllReceipt();
+        } else if (eventName === "constraints") {
+          loadTimeRecommendations();
         }
       },
     });
@@ -384,6 +398,7 @@ function showDiscover(visible) {
   document.getElementById("app-shell").hidden = visible;
   document.body.classList.toggle("chatting", !visible);
   renderAllReceipt();
+  if (visible) loadTimeRecommendations();
   window.scrollTo(0, 0);
 }
 
@@ -433,16 +448,26 @@ async function loadTimeRecommendations() {
 
   try {
     const cityParam = encodeURIComponent(state.profile?.city || state.city || "Bengaluru");
-    const data = await apiFetch(`/api/recommendations?city=${cityParam}&limit=4`);
+    const threadParam = encodeURIComponent(state.threadId || "");
+    const data = await apiFetch(`/api/recommendations?city=${cityParam}&thread_id=${threadParam}&limit=4`);
     const greetingEl = document.getElementById("hero-greeting");
     const headlineEl = document.getElementById("hero-headline");
     if (greetingEl && data.greeting) greetingEl.textContent = data.greeting;
     if (headlineEl && data.subtitle) headlineEl.textContent = data.subtitle;
 
+    const limParts = [data.city, data.effective_diet];
+    if (data.excluded_allergens?.length) limParts.push(`no ${data.excluded_allergens.join(", ")}`);
+    const budOp = data.budget_strict_lt ? "< " : "≤ ";
+    limParts.push(`${budOp}${formatINR(data.effective_budget)}`);
+    if (data.max_eta_minutes) limParts.push(`≤ ${data.max_eta_minutes}m`);
+    if (data.min_spice != null) limParts.push(`spice ≥ ${data.min_spice}`);
+    if (data.max_spice != null) limParts.push(`spice ≤ ${data.max_spice}`);
+
     document.getElementById("time-picks-title").textContent = data.heading || "Picked for now";
-    document.getElementById("time-picks-sub").textContent =
-      `${data.city} · ${data.effective_diet} · ≤ ${formatINR(data.effective_budget)} · Verified from open menus`;
+    document.getElementById("time-picks-sub").textContent = limParts.join(" · ");
     document.getElementById("time-picks-clock").textContent = data.ist_time || "";
+    const resetBtn = document.getElementById("reset-filters-btn");
+    if (resetBtn) resetBtn.hidden = !data.has_temporary_filters;
 
     container.replaceChildren();
     const items = data.items || [];
@@ -518,6 +543,22 @@ function wireEvents() {
       });
     }
   }
+  const resetBtn = document.getElementById("reset-filters-btn");
+  if (resetBtn) {
+    resetBtn.addEventListener("click", async () => {
+      resetBtn.disabled = true;
+      try {
+        await apiFetch("/api/constraints/reset", { method: "POST", body: { thread_id: state.threadId } });
+        announce("Reset temporary meal filters. Your dietary and allergy rules remain active.");
+        await loadTimeRecommendations();
+      } catch {
+        // ignore
+      } finally {
+        resetBtn.disabled = false;
+      }
+    });
+  }
+
   document.getElementById("home-btn").onclick = document.getElementById("explore").onclick = () => showDiscover(true);
   document.getElementById("resume").onclick = () => showDiscover(false);
   document.getElementById("preferences").onclick = () => begin("");
