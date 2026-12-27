@@ -337,7 +337,12 @@ def reset_temporary_constraints(
             preserved["diet"] = cur["diet"]
         if cur.get("exclude_allergens"):
             preserved["exclude_allergens"] = cur["exclude_allergens"]
-        data["current_constraints"] = preserved
+        # A review issued under the old limits must not survive a reset.
+        thread = ThreadState.from_dict(data)
+        thread.clear_review()
+        thread.last_ranked_ids = []
+        thread.current_constraints = preserved
+        data = thread.to_dict()
         row.state_json = json.dumps(data)
         row.updated_at = now
 
@@ -351,6 +356,7 @@ def reset_temporary_constraints(
         if cart_c.get("exclude_allergens"):
             preserved_cart["exclude_allergens"] = cart_c["exclude_allergens"]
         cart.constraints = preserved_cart
+        cart.version += 1
         cart.updated_at = now
 
     sess.commit()

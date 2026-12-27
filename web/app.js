@@ -16,13 +16,25 @@ import {
   ttsSupported,
 } from "./voice.js";
 
+// Keep the ordering thread across reloads in this tab. Only store its opaque ID.
+function browserThread(fresh = false) {
+  const id = crypto.randomUUID();
+  try {
+    const key = "twiggy.thread";
+    const saved = sessionStorage.getItem(key);
+    if (!fresh && saved) return saved;
+    sessionStorage.setItem(key, id);
+  } catch { /* Storage may be disabled. Keep this page's in-memory ID. */ }
+  return id;
+}
+
 const state = {
   user: null,
   profile: null,
   cart: null,
   preview: null,
   activeOrder: null,
-  threadId: crypto.randomUUID(),
+  threadId: browserThread(),
   city: "Bengaluru",
   busy: false,
   errorMsg: "",
@@ -295,7 +307,7 @@ async function runChatTurn(text, uiAction) {
           announce(state.errorMsg);
           renderAllReceipt();
         } else if (eventName === "constraints") {
-          loadTimeRecommendations();
+          if (!document.getElementById("discover").hidden) loadTimeRecommendations();
         }
       },
     });
@@ -307,6 +319,7 @@ async function runChatTurn(text, uiAction) {
     turnBlock.finish();
     speakReply(turnBlock.getText());
     setBusy(false);
+    if (!document.getElementById("discover").hidden) loadTimeRecommendations();
     // Refresh cart after writes and reconnect
     await refreshCartFromServer();
     if (document.getElementById("cart-sheet").hidden && innerWidth >= 960) document.getElementById("chat-input").focus({preventScroll:true});
@@ -324,13 +337,13 @@ function openAccount(initialTab = "login") {
       if (!res || res.user?.id !== state.user?.id) {
         document.getElementById("messages").replaceChildren();
         state.preview = null;
-        state.threadId = crypto.randomUUID();
+        state.threadId = browserThread(true);
         showDiscover(true);
       }
       if (res && res.profile) {
         // Profile revision changes invalidate active previews server-side
         state.preview = null;
-        state.threadId = `web-${Date.now()}`;
+        // Same-user profile edits retain chat-only allergy exclusions.
       }
       await refreshSessionAndData();
       loadTimeRecommendations();
@@ -438,7 +451,9 @@ function renderTimePickSkeletons(container) {
   }
 }
 
+let recommendationRequest = 0;
 async function loadTimeRecommendations() {
+  const request = ++recommendationRequest;
   const head = document.getElementById("time-picks-head");
   const container = document.getElementById("time-picks");
   if (!head || !container) return;
@@ -450,6 +465,7 @@ async function loadTimeRecommendations() {
     const cityParam = encodeURIComponent(state.profile?.city || state.city || "Bengaluru");
     const threadParam = encodeURIComponent(state.threadId || "");
     const data = await apiFetch(`/api/recommendations?city=${cityParam}&thread_id=${threadParam}&limit=4`);
+    if (request !== recommendationRequest) return;
     const greetingEl = document.getElementById("hero-greeting");
     const headlineEl = document.getElementById("hero-headline");
     if (greetingEl && data.greeting) greetingEl.textContent = data.greeting;
@@ -500,6 +516,7 @@ async function loadTimeRecommendations() {
       container.appendChild(card);
     }
   } catch {
+    if (request !== recommendationRequest) return;
     // Keep homepage completely usable if recommendations fail to load
     head.hidden = true;
     container.replaceChildren();
@@ -549,10 +566,14 @@ function wireEvents() {
       resetBtn.disabled = true;
       try {
         await apiFetch("/api/constraints/reset", { method: "POST", body: { thread_id: state.threadId } });
+        state.preview = null;
+        await refreshCartFromServer();
         announce("Reset temporary meal filters. Your dietary and allergy rules remain active.");
         await loadTimeRecommendations();
       } catch {
-        // ignore
+        const error = document.getElementById("start-error");
+        error.hidden = false;
+        error.textContent = "Could not reset filters. Please retry.";
       } finally {
         resetBtn.disabled = false;
       }

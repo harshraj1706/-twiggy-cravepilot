@@ -866,6 +866,7 @@ def create_app(
             body = {}
         thread_id = body.get("thread_id")
         with db.session() as sess:
+            db.begin_immediate(sess, user_id)
             updated = reset_temporary_constraints(sess, user_id, str(thread_id) if thread_id else None, clk)
         return {"status": "ok", "effective_constraints": updated}
 

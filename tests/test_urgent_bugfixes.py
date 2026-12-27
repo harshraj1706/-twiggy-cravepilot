@@ -122,11 +122,19 @@ def test_all_6_urgent_production_bugs_e2e(tmp_path: Path) -> None:
                 assert o["price"] < 300 and o["eta_minutes"] <= 30 and o["spice_level"] <= swapped_spice
 
             # Reset temporary filters preserves permanent safety (veg + peanut!)
+            review = chat(tok1, "th1", ui_action={"type": "preview_cart"})
+            assert _chat_events_by_name(review, "preview")
             rst = c.post("/api/constraints/reset", headers={"Authorization": f"Bearer {tok1}"}, json={"thread_id": "th1"})
             assert rst.status_code == 200
             ec = rst.json()["effective_constraints"]
             assert ec["diet"] == "veg" and "peanut" in ec["excluded_allergens"]
             assert ec["max_eta_minutes"] is None and ec["budget"] == 500
+
+            after_reset = chat(tok1, "th1", "yes")
+            assert not _chat_events_by_name(after_reset, "order")
+            current = c.get("/api/cart", headers={"Authorization": f"Bearer {tok1}"}).json()
+            assert current["items"] == cart_swapped["items"]
+            assert current["version"] > cart_swapped["version"]
 
             # ── BUG 4 & BUG 6 ───────────────────────────────────────────────
             # Put D2114 (Sweet Corner 85 / R085) in cart, try adding D0001 (Chaat Hub 1 / R001)
