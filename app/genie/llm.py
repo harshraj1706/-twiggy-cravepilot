@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any
 
 import httpx
@@ -62,6 +63,8 @@ async def call_groq_interpret(
         "model": settings.groq_model if settings.groq_api_key else "local-rules",
         "prompt_tokens": 0,
         "completion_tokens": 0,
+        "reasoning_tokens": 0,
+        "latency_ms": 0.0,
         "cost_usd": 0.0,
         "fallback_reason": None,
     }
@@ -70,16 +73,17 @@ async def call_groq_interpret(
         return None, telemetry
 
     url = "https://api.groq.com/openai/v1/chat/completions"
-    payload = {
+    payload: dict[str, Any] = {
         "model": settings.groq_model,
-        "temperature": 0,
-        "max_tokens": 256,
+        "temperature": 0.1,
+        "max_tokens": 512,
         "messages": [
             {
                 "role": "system",
                 "content": (
-                    "You extract food ordering constraints from one short user message (English or Hinglish). "
-                    "Always call interpret_request exactly once. Never invent prices, IDs, or dishes not mentioned."
+                    "Extract food ordering constraints from one short English or Hinglish message. "
+                    "Call interpret_request exactly once with valid JSON matching the schema. "
+                    "Use [] instead of null for arrays. Never invent prices, IDs, or dishes not mentioned."
                 ),
             },
             {"role": "user", "content": user_text[:500]},
@@ -87,14 +91,19 @@ async def call_groq_interpret(
         "tools": [INTERPRET_REQUEST_TOOL],
         "tool_choice": {"type": "function", "function": {"name": "interpret_request"}},
     }
+    # Lower reasoning effort on gpt-oss reasoning models to cut latency and prevent truncated tool JSON.
+    if "gpt-oss" in settings.groq_model.lower():
+        payload["reasoning_effort"] = "low"
     headers = {
         "Authorization": f"Bearer {settings.groq_api_key}",
         "Content-Type": "application/json",
     }
 
+    t0 = time.perf_counter()
     try:
         async with httpx.AsyncClient(timeout=settings.groq_timeout_seconds) as client:
             resp = await client.post(url, json=payload, headers=headers)
+        telemetry["latency_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
         if resp.status_code == 429:
             telemetry["fallback_reason"] = "rate_limited_429"
             return None, telemetry
@@ -106,6 +115,8 @@ async def call_groq_interpret(
         usage = data.get("usage") or {}
         telemetry["prompt_tokens"] = int(usage.get("prompt_tokens", 0))
         telemetry["completion_tokens"] = int(usage.get("completion_tokens", 0))
+        ct_details = usage.get("completion_tokens_details") or {}
+        telemetry["reasoning_tokens"] = int(ct_details.get("reasoning_tokens", 0))
         telemetry["cost_usd"] = None  # unpriced unless dated unit rate configured
         telemetry["used"] = True
 

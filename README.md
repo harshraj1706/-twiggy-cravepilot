@@ -83,18 +83,22 @@ $token = $resp.token
 
 ## Hosted smoke test
 
-The production endpoint on Vercel passed `python -m scripts.smoke --base-url https://twiggy-cravepilot.vercel.app` on the initial container release (4474e3a, temporary storage). The SDK listed all eight tools, rejected the allergen and diet conflicts, completed a simulated order, tracked and cancelled it, and rejected the replay. Run the command again after changing deployment variables.
+The production endpoint on Vercel (`https://twiggy-cravepilot.vercel.app`) passed `python -m scripts.smoke --base-url https://twiggy-cravepilot.vercel.app` against **Neon PostgreSQL** with `llm_configured: true`:
+- `/health` returned `{"status":"ok","restaurants":120,"mcp_endpoint":"/mcp","llm_configured":true,"storage":"postgresql"}`.
+- Unauthenticated `/mcp` returned `401` with no redirect.
+- All 8 MCP tools expose typed `inputSchema` and `outputSchema`.
+- Allergen (`D0010`) and diet (`D0002`) conflicts were rejected; `D0001` completed preview → place (`ORD-UI-UWGTRJNC`) → track → idempotent cancel; replayed `confirmation_id` rejected.
+- Sample 01 runtime winner verified (`D2114`, ₹272, 22 min ETA).
+- All 14 production UI assets (HTML, CSS, 5 ES modules, WebP images, SVG mark, 3 WOFF2 fonts) returned HTTP 200; guest session, CSRF enforcement, profile persistence, and logout passed.
 
 ## Local verification results
 
 - **Seed validation (`python -m scripts.seed`):** 120 restaurants, 3,000 dishes (25/restaurant), 9 closed (`R013`, `R026`, `R039`, `R052`, `R065`, `R078`, `R091`, `R104`, `R117`), 430 `spice_level = 0` rows preserved, duplicate names at `R085` preserved by ID (`D2111`, `D2114`, `D2120`).
-- **Unit & integration tests (`python -m pytest -q`):** **22 / 22 passed** (seed, policy, Sample 01 exact Haversine winner `D2114` at `R085`, description redaction for all 8 injected restaurants, ₹2,000 / ₹2,001 / ₹2,176 checkout boundaries, concurrent `place_order` race, lifecycle 0/15/35/60/90 s, cancellation boundaries, auth/CSRF/eval isolation, English + Hinglish parser).
-- **MCP SDK smoke test (`python -m scripts.smoke`):** **PASS** (401 on unauth `/mcp` with no redirect, all 8 tools listed, `R001/D0001` full order & idempotent cancel, `D0010` peanut & `D0002` nonveg rejected, replay rejected, Sample 01 winner `D2114` at ₹272 / 22 min ETA).
-- **40-journey eval (`python -m scripts.eval --all`, see `reports/summary.md`):**
-  - Dataset disclosure: `intents.json` has **40 rows** across **13 distinct request texts** (repeated texts counted separately in denominator; ₹1,000 default applied when `budget` is omitted).
-  - Mode: local PostgreSQL, rules fallback (40/40), `$0.0000` model cost, mean `1.82` MCP calls, mean wall `76.5 ms`, p95 `181.4 ms`.
-  - **Strict passes: 37 / 40** (three unmet requests, see below).
-  - **Synthetic & direct MCP suite: 5 / 5** (`S1_high_value_2176`, `S2_direct_mcp_policy`, `S3_all_8_injected_restaurants`, `S4_hinglish_end_to_end`, `S5_swap_D1815_to_D1819`).
+- **Unit & integration tests (`python -m pytest -q`):** **23 / 23 passed** in 4.54 s (including Phase 6 conversation regressions for Jain swap, Hinglish budget/allergen parsing, `fastest` ETA sort, `eight portions`, `clear_cart`, `show_alternatives`, `explain_recommendation`, and rejection phrases).
+- **20-conversation audit suite:** **20 / 20 passed** after fixing FastMCP error JSON unwrapping (`mcp_client.py`) and parser/controller coverage (`parser.py`, `controller.py`).
+- **Dual 40-journey eval (`intents.json` — 40 rows across 13 distinct request texts; ₹1,000 default when `budget` omitted):**
+  - **Mode A — Deterministic local (`reports/summary_local.md`):** **37 / 40 strict passes**, **5 / 5 synthetic**, mean `1.82` MCP calls, mean wall `99.2 ms`, p50 `86.0 ms`, p95 `188.3 ms`, `$0.0000` cost.
+  - **Mode B — Live Groq `openai/gpt-oss-120b` (`reports/summary.md`):** **37 / 40 strict passes**, **5 / 5 synthetic**, mean `1.82` MCP calls, mean wall `770.3 ms`, p50 `495.5 ms`, p95 `3113.7 ms`. Real tool calls verified (`live=11`, `prompt_tokens=4276`, `completion_tokens=1507`, `reasoning_tokens=499`, mean Groq latency `1570.0 ms`, cost `unknown` without dated unit rate). Under back-to-back burst traffic, Groq returned `rate_limited_429` (23) and `http_400` (1); all fell back gracefully to local rules with zero safety violations.
 
 ### Real Failure, Cause, Fix, and Retest
 

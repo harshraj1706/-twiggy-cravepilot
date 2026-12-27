@@ -521,7 +521,86 @@ async def stream_chat_turn(
                     yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
                     return
 
-                # ── 3) Handle utility intents (view cart, track, cancel, repeat usual) ──
+                # ── 3) Handle utility intents (view/clear cart, alternatives, explain, track, cancel, repeat usual) ──
+                if parsed.intent == "clear_cart":
+                    cart_data, frames = await refresh_and_emit_cart()
+                    for f in frames:
+                        yield f
+                    items = (cart_data or {}).get("items") or []
+                    if not items:
+                        yield sse_event("text_delta", {"delta": "Your cart is already empty."})
+                        yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
+                        return
+                    for it in items:
+                        c_out, c_frames = await call_mcp("add_to_cart", {"dish_id": it["dish_id"], "action": "remove"})
+                        for f in c_frames:
+                            yield f
+                    state.focused_dish_id = None
+                    state.focused_restaurant_id = None
+                    state.clear_review()
+                    save_state()
+                    _, rframes = await refresh_and_emit_cart()
+                    for f in rframes:
+                        yield f
+                    yield sse_event("text_delta", {"delta": f"Removed {len(items)} item(s) from your cart. Your cart is now empty."})
+                    yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
+                    return
+
+                if parsed.intent == "explain_recommendation":
+                    cart_data, frames = await refresh_and_emit_cart()
+                    for f in frames:
+                        yield f
+                    items = (cart_data or {}).get("items") or []
+                    if items:
+                        it = next((i for i in items if i["dish_id"] == state.focused_dish_id), items[0])
+                        algs = it.get("allergens") or []
+                        alg_str = f"contains {', '.join(algs)}" if algs else "no tracked allergens listed"
+                        jain_str = ", Jain-friendly" if it.get("jain_friendly") else ""
+                        reply = (
+                            f"I recommended {it['name']} ({it['dish_id']}) from {cart_data.get('restaurant_name', '')} because "
+                            f"it has a {it['rating']} dish rating, spice level {it['spice_level']}/5, {it['veg_type']}{jain_str}, "
+                            f"{alg_str}, costs ₹{it['unit_price']} (within your ₹{profile_budget} budget), and has an estimated ETA of "
+                            f"{cart_data.get('eta_minutes', 0)} min ({it['prep_minutes']}m prep + {cart_data.get('travel_minutes', 0)}m travel). "
+                            "Note: menu labels cannot guarantee zero kitchen cross-contact."
+                        )
+                    else:
+                        reply = "There is no recommended dish in your cart yet. Tell me your craving and budget and I'll find a match with full reasons."
+                    yield sse_event("text_delta", {"delta": reply})
+                    yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
+                    return
+
+                if parsed.intent == "show_alternatives":
+                    saved_c = state.current_constraints or {}
+                    alt_args: dict[str, Any] = {"quantity": 1, "limit": 8}
+                    if saved_c.get("diet"):
+                        alt_args["diet"] = saved_c["diet"]
+                    if saved_c.get("exclude_allergens"):
+                        alt_args["exclude_allergens"] = saved_c["exclude_allergens"]
+                    if saved_c.get("max_total"):
+                        cap = int(saved_c["max_total"])
+                        alt_args["max_total"] = cap - 1 if saved_c.get("max_total_strict") and cap > 1 else cap
+                    if saved_c.get("max_eta_minutes"):
+                        alt_args["max_eta_minutes"] = int(saved_c["max_eta_minutes"])
+                    s_out, s_frames = await call_mcp("search_restaurants", alt_args)
+                    for f in s_frames:
+                        yield f
+                    if not s_out.ok:
+                        yield sse_event("text_delta", {"delta": s_out.error_message or "Could not load alternatives."})
+                        yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
+                        return
+                    all_opts = _flatten_top_options(s_out.data, qty=1, limit=12)
+                    alts = [o for o in all_opts if o["dish_id"] != state.focused_dish_id][:3]
+                    if not alts:
+                        alts = all_opts[:3]
+                    if not alts:
+                        yield sse_event("text_delta", {"delta": "No other eligible options matched your active limits."})
+                    else:
+                        yield sse_event("options", {"items": alts, "labelled_alternatives": True})
+                        lines = [f"{i+1}. {o['name']} ({o['dish_id']}) at {o['restaurant_name']} — ₹{o['price']}, rating {o['rating']}, est. ETA {o['eta_minutes']} min" for i, o in enumerate(alts)]
+                        yield sse_event("text_delta", {"delta": "Here are other eligible options (not added to cart):\n" + "\n".join(lines)})
+                    yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
+                    return
+
                 if parsed.intent == "view_cart":
                     cart_data, frames = await refresh_and_emit_cart()
                     for f in frames:
@@ -741,6 +820,8 @@ async def stream_chat_turn(
                             continue
                         if not d.get("eligible"):
                             continue
+                        if parsed.diet == "jain" and (d.get("veg_type") != "veg" or not d.get("jain_friendly")):
+                            continue
                         if parsed.wants_less_spicy and int(d["spice_level"]) >= old_spice:
                             continue
                         if parsed.wants_more_spicy and int(d["spice_level"]) <= old_spice:
@@ -769,9 +850,25 @@ async def stream_chat_turn(
 
                     candidates.sort(key=swap_sort_key)
                     if not candidates:
+                        # If swapping to Jain and the current restaurant has none, offer Jain options from other open restaurants without mutating cart!
+                        if parsed.diet == "jain":
+                            j_out, j_frames = await call_mcp("search_restaurants", {"diet": "jain", "limit": 5})
+                            for f in j_frames:
+                                yield f
+                            j_opts = _flatten_top_options(j_out.data, qty=1, limit=3) if j_out.ok else []
+                            if j_opts:
+                                yield sse_event("options", {"items": j_opts, "labelled_alternatives": True})
+                                yield sse_event("text_delta", {
+                                    "delta": (
+                                        f"{cart_data['restaurant_name']} has no Jain-friendly replacement, so I kept {target_line['name']} unchanged. "
+                                        "Here are eligible Jain options from other restaurants (select one to switch):"
+                                    )
+                                })
+                                yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
+                                return
                         state.pending_action = "awaiting_clarification"
                         save_state()
-                        reason = "milder" if parsed.wants_less_spicy else ("spicier" if parsed.wants_more_spicy else "matching")
+                        reason = "Jain-friendly" if parsed.diet == "jain" else ("milder" if parsed.wants_less_spicy else ("spicier" if parsed.wants_more_spicy else "matching"))
                         yield sse_event("text_delta", {
                             "delta": (
                                 f"I kept {target_line['name']} because {cart_data['restaurant_name']} has no eligible "
@@ -783,6 +880,8 @@ async def stream_chat_turn(
 
                     chosen = candidates[0]
                     new_constraints: dict[str, Any] = {}
+                    if parsed.diet == "jain":
+                        new_constraints["diet"] = "jain"
                     if parsed.wants_less_spicy:
                         new_constraints["max_spice"] = int(chosen["spice_level"])
                     elif parsed.wants_more_spicy:
@@ -907,7 +1006,7 @@ async def stream_chat_turn(
                 query_str = " ".join(parsed.dish_terms) if parsed.dish_terms else None
                 search_args: dict[str, Any] = {
                     "quantity": qty,
-                    "limit": 10,
+                    "limit": 50 if parsed.sort_by in ("eta", "price") else 10,
                 }
                 if query_str:
                     search_args["query"] = query_str
@@ -937,7 +1036,16 @@ async def stream_chat_turn(
                     yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})
                     return
 
-                options = _flatten_top_options(s_out.data, qty=qty, limit=3)
+                options = _flatten_top_options(s_out.data, qty=qty, limit=50 if parsed.sort_by in ("eta", "price") else 3)
+
+                if parsed.sort_by == "eta":
+                    options.sort(key=lambda x: (x["eta_minutes"], -x["rating"], x["price"], x["dish_id"]))
+                    options = options[:3]
+                elif parsed.sort_by == "price":
+                    options.sort(key=lambda x: (x["price"], -x["rating"], x["eta_minutes"], x["dish_id"]))
+                    options = options[:3]
+                else:
+                    options = options[:3]
 
                 # Filter out desserts if dinner and not requested (belt & suspenders)
                 if parsed.meal_time == "dinner" and not parsed.wants_dessert:

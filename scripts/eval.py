@@ -275,6 +275,9 @@ async def run_intent_row(http: httpx.AsyncClient, base: str, row: dict[str, Any]
             "cost_usd": model_tel.get("cost_usd", 0.0),
             "prompt_tokens": int(model_tel.get("prompt_tokens", 0)),
             "completion_tokens": int(model_tel.get("completion_tokens", 0)),
+            "reasoning_tokens": int(model_tel.get("reasoning_tokens", 0)),
+            "llm_latency_ms": float(model_tel.get("latency_ms", 0.0)),
+            "fallback_reason": model_tel.get("fallback_reason"),
         }
     except Exception as exc:
         return {
@@ -470,9 +473,17 @@ def write_summary(rows: list[dict[str, Any]], distinct_texts: int, report_dir: P
 
     wall_times = sorted(float(r["wall_ms"]) for r in intent_rows)
     mean_wall = statistics.mean(wall_times) if wall_times else 0.0
+    p50_wall = statistics.median(wall_times) if wall_times else 0.0
     p95_idx = min(len(wall_times) - 1, int(len(wall_times) * 0.95)) if wall_times else 0
     p95_wall = wall_times[p95_idx] if wall_times else 0.0
     mean_calls = statistics.mean(r["mcp_calls"] for r in intent_rows) if intent_rows else 0.0
+    total_pt = sum(int(r.get("prompt_tokens", 0)) for r in intent_rows)
+    total_ct = sum(int(r.get("completion_tokens", 0)) for r in intent_rows)
+    total_rt = sum(int(r.get("reasoning_tokens", 0)) for r in intent_rows)
+    llm_lats = [float(r.get("llm_latency_ms", 0.0)) for r in intent_rows if r.get("mode") == "live"]
+    mean_llm_lat = f"{statistics.mean(llm_lats):.1f} ms" if llm_lats else "—"
+    fb_attempted = sum(1 for r in intent_rows if r.get("fallback_reason") and r.get("fallback_reason") != "no_api_key")
+    fb_rate = f"{(fb_attempted / i_total * 100):.1f}%" if i_total else "0.0%"
 
     # Violations histogram
     v_counts: dict[str, int] = {}
@@ -502,15 +513,16 @@ def write_summary(rows: list[dict[str, Any]], distinct_texts: int, report_dir: P
         f"- **Run date (UTC):** `{run_date}`",
         f"- **Commit:** `{commit}`",
         f"- **Dataset disclosure:** `intents.json` contains **40 rows** across **{distinct_texts} distinct request texts** (repeated texts counted separately in denominator).",
-        f"- **Inference modes:** live LLM={live_count}, local rules fallback={fallback_count}, synthetic={s_total}",
+        f"- **Inference modes:** live LLM={live_count}, local rules fallback={fallback_count}, synthetic={s_total}, error fallback rate={fb_rate}",
+        f"- **Token usage (intents):** prompt={total_pt}, completion={total_ct} (reasoning={total_rt}), mean Groq call latency={mean_llm_lat}",
         f"- **Budget default:** ₹1,000 applied when a row omits `budget`.",
         "",
         "## Strict Scoreboard",
         "",
-        "| Suite | Strict Passed / Attempted | Mean MCP Calls | Mean Wall (ms) | p95 Wall (ms) | Total / Mean Model Cost |",
-        "| --- | --- | --- | --- | --- | --- |",
-        f"| 40 sample intents | **{i_passed} / {i_total}** | {mean_calls:.2f} | {mean_wall:.1f} | {p95_wall:.1f} | {total_cost_str} / {mean_cost_str} |",
-        f"| Synthetic & direct MCP | **{s_passed} / {s_total}** | {statistics.mean(r['mcp_calls'] for r in synth_rows) if synth_rows else 0:.2f} | — | — | $0.0000 (local) |",
+        "| Suite | Strict Passed / Attempted | Mean MCP Calls | Mean Wall (ms) | p50 Wall (ms) | p95 Wall (ms) | Total / Mean Model Cost |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+        f"| 40 sample intents | **{i_passed} / {i_total}** | {mean_calls:.2f} | {mean_wall:.1f} | {p50_wall:.1f} | {p95_wall:.1f} | {total_cost_str} / {mean_cost_str} |",
+        f"| Synthetic & direct MCP | **{s_passed} / {s_total}** | {statistics.mean(r['mcp_calls'] for r in synth_rows) if synth_rows else 0:.2f} | — | — | — | $0.0000 (local) |",
         "",
         "## Violations by Type",
         "",

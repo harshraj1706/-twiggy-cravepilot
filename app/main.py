@@ -22,7 +22,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.commerce import cart as cart_svc
 from app.commerce import catalogue as cat_svc
@@ -351,7 +351,7 @@ def create_app(
     @app.get("/health")
     async def health() -> dict[str, Any]:
         with db.session() as sess:
-            r_count = len(sess.execute(select(Restaurant.id)).all())
+            r_count = int(sess.scalar(select(func.count()).select_from(Restaurant)) or 0)
         return {
             "status": "ok",
             "restaurants": r_count,

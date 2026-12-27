@@ -77,7 +77,7 @@ class GenieMCPClient:
                     texts.append(txt)
             combined_text = "\n".join(texts)
 
-            # Extract structured content (or parse JSON fallback from text)
+            # Extract structured content (or parse JSON fallback from text, including FastMCP wrapped errors)
             data: dict[str, Any] = {}
             structured = getattr(result, "structuredContent", None)
             if isinstance(structured, dict):
@@ -88,7 +88,17 @@ class GenieMCPClient:
                     if isinstance(parsed, dict):
                         data = parsed
                 except ValueError:
-                    data = {"message": combined_text}
+                    # FastMCP wraps tool ValueErrors as: "Error executing tool <name>: {json}"
+                    brace_idx = combined_text.find("{")
+                    if brace_idx != -1:
+                        try:
+                            parsed = json.loads(combined_text[brace_idx:])
+                            if isinstance(parsed, dict):
+                                data = parsed
+                        except ValueError:
+                            data = {"message": combined_text}
+                    else:
+                        data = {"message": combined_text}
 
             is_error = bool(getattr(result, "isError", False))
             if is_error:

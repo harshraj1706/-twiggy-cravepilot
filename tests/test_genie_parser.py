@@ -52,3 +52,34 @@ def test_edit_beats_approval_and_ambiguity() -> None:
 
     p4 = parse_request("no sesame please")
     assert "sesame" in p4.unknown_safety_terms
+
+
+def test_phase6_conversation_regressions() -> None:
+    p_jain = parse_request("Actually make it Jain.")
+    assert p_jain.intent == "swap" and p_jain.diet == "jain"
+
+    p_hi = parse_request("Mujhe 300 rupaye ke andar kuch spicy veg khana chahiye, peanut nahi hona chahiye.")
+    assert p_hi.budget == 300 and p_hi.budget_strict_lt is True
+    assert p_hi.diet == "veg" and p_hi.min_spice == 4
+    assert "peanut" in p_hi.exclude_allergens
+
+    p_usual = parse_request("Kal wala usual order kar do.")
+    assert p_usual.intent == "repeat_usual"
+
+    p_fast = parse_request("Show me the fastest available Jain meal.")
+    assert p_fast.diet == "jain" and p_fast.sort_by == "eta" and not p_fast.is_ambiguous
+
+    p_qty = parse_request("Order eight portions.")
+    assert p_qty.quantity == 8 and p_qty.intent == "modify_qty"
+
+    p_clear = parse_request("Remove everything from my cart.")
+    assert p_clear.intent == "clear_cart"
+
+    p_alt = parse_request("Show me other options.")
+    assert p_alt.intent == "show_alternatives"
+
+    p_why = parse_request("Why did you recommend this dish?")
+    assert p_why.intent == "explain_recommendation"
+
+    p_no = parse_request("No, don't place the order.")
+    assert p_no.is_standalone_no is True and p_no.intent == "reject"

@@ -410,7 +410,6 @@ def edit_cart(
 
     elif action == "set":
         proposed[dish_id] = quantity
-        proposed_rest_id = cart.restaurant_id if (len(proposed) > 1 or dish_id not in rows_map(rows)) else dish.restaurant_id
         if cart.restaurant_id and cart.restaurant_id != dish.restaurant_id and any(k != dish_id for k in proposed):
             raise CommerceError(
                 "DIFFERENT_RESTAURANT",

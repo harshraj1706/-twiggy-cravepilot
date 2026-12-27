@@ -162,6 +162,7 @@ class ParsedRequest:
     order_id: str | None = None
     explicit_order: bool = False
     is_hinglish: bool = False
+    sort_by: str | None = None  # eta | rating | price | None
     parsed_by: str = "local"
 
     def to_dict(self) -> dict[str, Any]:
@@ -247,8 +248,8 @@ def _extract_quantity(low: str) -> tuple[int | None, str | None]:
         return int(m.group(1)), "set"
 
     m = re.search(
-        r"\b(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|do|teen|char|paanch)\s+"
-        r"(?:plates?|bowls?|orders?|pieces?|pcs?|servings?|biryanis?|dosas?|idlis?|parathas?|rolls?|salads?|noodles?|curries?|paneer|chicken|mutton|egg|veg|masala|mysore|d\d{4})",
+        r"\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|ek|do|teen|char|paanch)\s+"
+        r"(?:portions?|plates?|bowls?|orders?|pieces?|pcs?|servings?|biryanis?|dosas?|idlis?|parathas?|rolls?|salads?|noodles?|curries?|paneer|chicken|mutton|egg|veg|masala|mysore|d\d{4})",
         low,
     )
     if m:
@@ -266,11 +267,11 @@ def _extract_quantity(low: str) -> tuple[int | None, str | None]:
 
 
 def _extract_budget(low: str) -> tuple[int | None, bool]:
-    # Strict less-than: "under 300", "below ₹300", "less than 300", "300 se kam"
+    # Strict less-than: "under 300", "below ₹300", "less than 300", "300 se kam", "300 rupaye ke andar"
     m = re.search(r"\b(?:under|below|less than)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})\b", low)
     if m:
         return int(m.group(1)), True
-    m = re.search(r"(?:₹|rs\.?|inr)?\s*(\d{2,5})\s*se\s*kam\b", low)
+    m = re.search(r"(?:₹|rs\.?|inr)?\s*(\d{2,5})\s*(?:rupaye|rupee|rupees|rs\.?|inr)?\s*(?:se\s*kam|ke\s*andar)\b", low)
     if m:
         return int(m.group(1)), True
 
@@ -342,13 +343,17 @@ def _extract_allergens(low: str) -> tuple[list[str], list[str]]:
                     if tok in ALLERGEN_ALIASES and tok not in ("cheese", "paneer", "butter", "cream"):
                         found.add(ALLERGEN_ALIASES[tok])
 
-    # Explicit standalone check for Hinglish "bina <allergen>"
+    # Explicit standalone check for Hinglish "bina <allergen>" and "<allergen> nahi (hona) chahiye"
     for m in re.finditer(r"\bbina\s+([a-z_]+)\b", low):
         label, cleaned = normalize_allergen(m.group(1))
         if label:
             found.add(label)
         elif cleaned not in unknown:
             unknown.append(cleaned)
+    for m in re.finditer(r"\b([a-z_]+)\s+nahi(?:\s+hona)?\s+chahiye\b", low):
+        label, _ = normalize_allergen(m.group(1))
+        if label:
+            found.add(label)
 
     return sorted(found), unknown
 
@@ -410,7 +415,9 @@ def parse_request(text: str) -> ParsedRequest:
         req.is_standalone_yes = True
         return req
 
-    if cleaned in STANDALONE_NO:
+    if cleaned in STANDALONE_NO or re.search(
+        r"^(?:no|nahi|nope|nah)\b.*\b(?:don'?t|do not|mat|cancel|stop|skip|place)\b", low
+    ):
         req.intent = "reject"
         req.is_standalone_no = True
         return req
@@ -420,6 +427,21 @@ def parse_request(text: str) -> ParsedRequest:
     has_edit_word = any(sig in f" {low} " for sig in EDIT_SIGNALS)
     if yes_prefix and has_edit_word:
         req.has_edit_with_yes = True
+
+    # Clear cart / remove everything BEFORE view_cart ("my cart") check
+    if re.search(r"\b(?:clear|empty)\s+(?:my\s+|the\s+)?cart\b|\bremove\s+(?:everything|all(?:\s+items?)?)\b", low):
+        req.intent = "clear_cart"
+        return req
+
+    # Explain recommendation
+    if re.search(r"\bwhy\b.*\b(?:recommend|pick|suggest|choose|this dish|this meal)\b", low):
+        req.intent = "explain_recommendation"
+        return req
+
+    # Show other / alternative options
+    if re.search(r"\b(?:other|more|different|alternative)\s+(?:options?|choices?|dishes?|meals?)\b|\balternatives?\b", low):
+        req.intent = "show_alternatives"
+        return req
 
     # Order tracking / cancellation
     if re.search(r"\bcancel\b.*\border\b|\border\b.*\bcancel\b", low) or (req.order_id and "cancel" in low):
@@ -431,7 +453,7 @@ def parse_request(text: str) -> ParsedRequest:
     if re.search(r"\b(?:show|view|check|what(?:'s| is) in)\b.*\bcart\b|\bmy cart\b", low):
         req.intent = "view_cart"
         return req
-    if re.search(r"\b(?:my usual|your usual|reorder|repeat my last|same as last)\b", low):
+    if re.search(r"\b(?:my usual|your usual|usual order|kal wala|reorder|repeat my last|same as last)\b", low):
         req.intent = "repeat_usual"
         return req
 
@@ -524,6 +546,20 @@ def parse_request(text: str) -> ParsedRequest:
         req.is_ambiguous = True
         return req
 
+    # Sorting preferences (fastest / highest rated / cheapest)
+    if re.search(r"\b(?:fastest|quickest|soonest|jaldi|sabse jaldi)\b", low):
+        req.sort_by = "eta"
+    elif re.search(r"\b(?:cheapest|lowest price|sabse sasta)\b", low):
+        req.sort_by = "price"
+    elif re.search(r"\b(?:highest rated|best rated|top rated)\b", low):
+        req.sort_by = "rating"
+
+    # Explicit "actually make it Jain" / diet swap on current item
+    if re.search(r"\b(?:make it|switch to|change(?: it)? to)\s+jain\b", low) and not req.dish_terms and not req.cuisine:
+        req.intent = "swap"
+        req.diet = "jain"
+        return req
+
     # Ambiguous request with NO meaningful constraints ("something nice", "anything", "surprise me", "kuch accha")
     has_constraints = any([
         req.cuisine,
@@ -531,6 +567,7 @@ def parse_request(text: str) -> ParsedRequest:
         req.restaurant_name,
         req.restaurant_id,
         req.dish_id,
+        req.diet,
         req.budget is not None,
         req.max_eta_minutes is not None,
         req.min_spice is not None,
