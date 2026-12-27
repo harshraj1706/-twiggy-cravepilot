@@ -43,6 +43,8 @@ function buildReceiptDOM({ cart, preview, activeOrder, busy, errorMsg, profile, 
     row.appendChild(el("div", { class: "receipt-item-name" }, `${item.quantity} × ${item.name}`));
     row.appendChild(el("div", { class: "receipt-item-sub" }, `${item.dish_id} / ${cart.restaurant_name || cart.restaurant_id}`));
 
+    const remove = el("button", { class: "link-btn", type: "button", disabled: busy }, "Remove");
+    remove.onclick = () => handlers.onRemoveDish(item.dish_id, cart.version);
     const qRow = el("div", { class: "receipt-qty-row" });
     const ctrls = el("div", { class: "qty-controls" });
     const minus = el("button", {
@@ -69,7 +71,7 @@ function buildReceiptDOM({ cart, preview, activeOrder, busy, errorMsg, profile, 
     ctrls.appendChild(minus);
     ctrls.appendChild(val);
     ctrls.appendChild(plus);
-    qRow.appendChild(ctrls);
+    qRow.append(ctrls, remove);
     qRow.appendChild(el("span", { class: "receipt-line-price" }, formatINR(item.subtotal)));
     row.appendChild(qRow);
     frag.appendChild(row);
@@ -117,12 +119,6 @@ function buildReceiptDOM({ cart, preview, activeOrder, busy, errorMsg, profile, 
     actions.appendChild(reviewBtn);
   }
 
-  const editBtn = el("button", { class: "link-btn", type: "button", disabled: busy }, "Clear / edit cart");
-  editBtn.addEventListener("click", () => {
-    if (items[0]) handlers.onRemoveDish(items[0].dish_id, cart.version);
-  });
-  actions.appendChild(editBtn);
-
   frag.appendChild(actions);
   frag.appendChild(el("div", { class: "receipt-footnote" }, "Simulated order / No charge"));
   return frag;
@@ -141,7 +137,7 @@ export function renderReceiptViews(state, handlers) {
   const items = (state.cart && state.cart.items) || [];
   if (items.length > 0) {
     bar.hidden = false;
-    summary.textContent = `${state.cart.item_count} item(s) • ${formatINR(state.cart.total)}`;
+    summary.textContent = `${state.cart.item_count} in cart • ${formatINR(state.cart.total)}`;
     cta.textContent = state.preview ? (state.preview.stage === 2 ? "Confirm 2" : "Approve") : "Review";
   } else if (state.activeOrder) {
     bar.hidden = false;

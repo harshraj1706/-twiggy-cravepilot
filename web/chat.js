@@ -69,16 +69,18 @@ export function createGenieTurnBlock(container) {
   return {
     appendText(delta, isError = false) {
       streamText += delta;
-      textEl.textContent = streamText;
+      textEl.textContent = streamText.startsWith("Top ") && optionsEl.childElementCount && streamText.includes("eligible match(es)")
+        ? "Here’s what fits your request. Choose a dish to review it in your cart."
+        : streamText;
       if (isError) textEl.classList.add("error-text");
-      container.scrollTop = container.scrollHeight;
+      container.scrollTop = Math.min(container.scrollHeight, wrap.offsetTop - container.offsetTop - 16);
     },
     setError(message) {
       if (!streamText) {
         textEl.textContent = message;
         textEl.classList.add("error-text");
       }
-      container.scrollTop = container.scrollHeight;
+      container.scrollTop = Math.min(container.scrollHeight, wrap.offsetTop - container.offsetTop - 16);
     },
     toolStart(tool, summary) {
       toolsEl.hidden = false;
@@ -87,7 +89,7 @@ export function createGenieTurnBlock(container) {
       toolsEl.appendChild(pill);
       if (!pillMap.has(tool)) pillMap.set(tool, []);
       pillMap.get(tool).push(pill);
-      container.scrollTop = container.scrollHeight;
+      container.scrollTop = Math.min(container.scrollHeight, wrap.offsetTop - container.offsetTop - 16);
     },
     toolEnd(tool, ok, durationMs, summary, errorCode) {
       toolsEl.hidden = false;
@@ -104,7 +106,7 @@ export function createGenieTurnBlock(container) {
         const np = el("span", { class: ok ? "tool-pill" : "tool-pill failed", title }, ok ? `✓ ${label}` : `✕ ${errorCode || label}`);
         toolsEl.appendChild(np);
       }
-      container.scrollTop = container.scrollHeight;
+      container.scrollTop = Math.min(container.scrollHeight, wrap.offsetTop - container.offsetTop - 16);
     },
     renderOptions(items, labelledAlternatives, { onSelectDish, onShowAlternatives, busyFn }) {
       if (!items || items.length === 0) return;
@@ -117,9 +119,11 @@ export function createGenieTurnBlock(container) {
         const top = el("div", { class: "dish-card-top" });
         top.appendChild(el("h3", { class: "dish-name" }, item.name));
         top.appendChild(el("span", { class: "dish-price" }, formatINR(item.price)));
+        const imageIndex = ["paneer butter masala", "masala dosa", "hakka noodles", "gulab jamun"].findIndex(term => item.name.toLowerCase().includes(term));
+        if (imageIndex >= 0) card.appendChild(el("span", {class: "photo thumb food-" + imageIndex}));
         card.appendChild(top);
 
-        const metaText = `${item.restaurant_name} / ${item.rating} dish rating / Spice ${item.spice_level} of 5`;
+        const metaText = `${item.restaurant_name} · ★ ${item.rating} · ${item.eta_minutes} min · Spice ${item.spice_level}/5`;
         card.appendChild(el("div", { class: "dish-meta" }, metaText));
 
         const vegLabel = { veg: "Veg", egg: "Egg", nonveg: "Non-veg" }[item.veg_type] || item.veg_type;
@@ -143,26 +147,17 @@ export function createGenieTurnBlock(container) {
         });
         actions.appendChild(whyBtn);
 
-        if (idx === 0 && items.length > 1 && !labelledAlternatives) {
-          const altBtn = el("button", { class: "link-btn", type: "button" }, "See alternatives");
-          altBtn.addEventListener("click", () => {
-            onShowAlternatives(card);
-          });
-          actions.appendChild(altBtn);
-        } else {
-          const pickBtn = el("button", { class: "link-btn", type: "button" }, labelledAlternatives ? "Use safe alternative" : "Select this dish");
-          pickBtn.addEventListener("click", () => {
-            if (busyFn && busyFn()) return;
-            onSelectDish(item);
-          });
-          actions.appendChild(pickBtn);
-        }
-
+        const pickBtn = el("button", { class: "pick btn btn-primary", type: "button" }, "Add to cart");
+        pickBtn.addEventListener("click", () => {
+          if (!busyFn?.()) onSelectDish(item);
+        });
+        pickBtn.dataset.dishId = item.dish_id;
+        actions.appendChild(pickBtn);
         card.appendChild(actions);
         optionsEl.appendChild(card);
       });
 
-      container.scrollTop = container.scrollHeight;
+      container.scrollTop = Math.min(container.scrollHeight, wrap.offsetTop - container.offsetTop - 16);
     },
   };
 }

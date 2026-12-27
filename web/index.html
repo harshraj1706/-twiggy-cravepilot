@@ -3,7 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Twiggy Genie — Safe Food Ordering Assistant</title>
+  <title>Twiggy Genie · CravePilot</title>
+  <meta name="theme-color" content="#fffdf8">
+  <link rel="icon" href="/assets/mark.svg">
+  <link rel="preload" as="image" href="/assets/biryani.webp">
   <link rel="stylesheet" href="/assets/styles.css">
 </head>
 <body>
@@ -11,36 +14,75 @@
 
   <header class="topbar" role="banner">
     <div class="topbar-inner">
-      <div class="brand">
-        <span class="brand-badge" aria-hidden="true">T</span>
-        <span class="brand-name">Twiggy Genie</span>
-      </div>
+      <button id="home-btn" class="brand" aria-label="Twiggy Genie home">
+        <img src="/assets/mark.svg" alt="" width="44" height="44">Twiggy<span>Genie</span>
+      </button>
+      <button id="area-btn" class="area-pill" type="button" aria-label="Change delivery city">
+        <svg viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>
+        <span id="area-label">Bengaluru</span>
+        <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
       <div class="topbar-right">
-        <button id="area-btn" class="area-pill" type="button" title="Edit delivery area and limits">
-          <span id="area-label">Sign in</span>
-        </button>
+        <button id="resume" class="nav-pill" hidden>Back to chat</button>
         <button id="orders-btn" class="nav-pill" type="button" hidden>Orders</button>
-        <button id="profile-btn" class="avatar-btn" type="button" aria-label="Account and profile">
-          <span id="avatar-initials">?</span>
+        <div id="auth-banner" hidden>
+          <button id="banner-login-btn" class="nav-pill" type="button">Log in</button>
+          <button id="banner-signup-btn" class="btn btn-primary" type="button">Sign up</button>
+        </div>
+        <button id="profile-btn" class="avatar-btn" type="button" aria-label="Account and profile" hidden>
+          <span id="avatar-initials"></span>
         </button>
       </div>
     </div>
   </header>
+  <dialog id="cities"><form method="dialog">
+    <button class="icon-close" aria-label="Close" value="close">×</button>
+    <h2>Where are you ordering?</h2>
+    <div id="city-options"></div>
+  </form></dialog>
+  <section id="discover" aria-label="Discover food">
+    <div class="hero">
+      <img class="feast" src="/assets/biryani.webp" alt="Vegetable biryani with raita and lime">
+      <div class="hero-copy">
+        <div class="eyebrow"><svg viewBox="0 0 24 24"><path d="M9 3q1 9 9 9-8 1-9 10-1-9-8-10 7-1 8-9Zm10-2q0 5 5 5-5 0-5 5 0-5-5-5 5 0 5-5Z"/></svg> Your food assistant</div>
+        <h1>What are you<br><em>craving</em> today?</h1>
+        <form id="start-form">
+          <label for="start-input" class="sr-only">Ask Genie to find your meal</label>
+          <input id="start-input" maxlength="500" required placeholder="Something spicy under ₹300…" autocomplete="off" enterkeyhint="search">
+          <button class="btn btn-primary" type="submit" aria-label="Ask Genie"><span>Ask Genie</span>
+            <svg viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+          </button>
+        </form>
+        <div class="ideas">
+          <button data-ask="Order something spicy under ₹300 in 30 minutes, no peanuts, vegetarian"><svg viewBox="0 0 24 24"><path d="M12 2c3 7-5 7-5 12-1-1-2-3-2-4-6 13 15 17 15 4 0-5-4-9-8-12Z"/></svg>Spicy under ₹300</button>
+          <button data-ask="Show me Jain lunch options"><svg viewBox="0 0 24 24"><path d="M5 19C-1 6 12 7 20 3c0 11-3 19-15 16Zm-2 3 12-12"/></svg>Jain lunch</button>
+          <button data-ask="Show me a vegetarian dinner within 30 minutes"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6l4 2"/></svg>Under 30 min</button>
+        </div>
+      </div>
+    </div>
+    <p role="alert" id="start-error" hidden></p>
+    <div class="picks">
+      <h2>Explore by dish</h2>
+      <button id="preferences"><svg viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>Food preferences</button>
+    </div>
+    <div class="dishes">
+      <button data-ask="Show me Paneer Butter Masala options" class="tile"><span class="photo food-0"></span>
+        <span class="tile-title">Paneer Butter Masala<svg viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></span></button>
+      <button data-ask="Show me Masala Dosa options" class="tile"><span class="photo food-1"></span>
+        <span class="tile-title">Masala Dosa<svg viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></span></button>
+      <button data-ask="Show me Veg Hakka Noodles options" class="tile"><span class="photo food-2"></span>
+        <span class="tile-title">Veg Hakka Noodles<svg viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></span></button>
+      <button data-ask="Show me Gulab Jamun options" class="tile"><span class="photo food-3"></span>
+        <span class="tile-title">Gulab Jamun<svg viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></span></button>
+    </div>
+    <footer><span>CravePilot · Twiggy Genie</span><span id="demo-info">Guest demo · Vegetarian by default · No real charges</span></footer>
+  </section>
 
-  <main id="app-shell" class="layout" role="main">
-    <!-- Flexible Chat Column -->
+  <main id="app-shell" class="layout" role="main" hidden>
     <section class="chat-pane" aria-label="Ordering conversation">
       <div class="chat-header">
-        <h1 class="chat-title">Your meal</h1>
+        <button type="button" class="nav-pill" id="explore">← Explore</button>
         <div id="limits-bar" class="limits-bar" aria-label="Active dietary and budget limits"></div>
-      </div>
-
-      <div id="auth-banner" class="auth-banner" hidden>
-        <p>Sign in or create a free simulated account to save your diet, allergies, budget, and place demo orders.</p>
-        <div class="auth-banner-actions">
-          <button id="banner-login-btn" class="btn btn-primary" type="button">Log in</button>
-          <button id="banner-signup-btn" class="btn btn-secondary" type="button">Sign up</button>
-        </div>
       </div>
 
       <div id="usual-bar" class="usual-bar" hidden>
@@ -52,6 +94,7 @@
         <!-- First-use empty state rendered by chat.js -->
       </div>
 
+      <div id="status-live" role="status" hidden></div>
       <form id="chat-form" class="composer" autocomplete="off">
         <label for="chat-input" class="sr-only">Message Twiggy Genie</label>
         <input
@@ -59,7 +102,7 @@
           class="composer-input"
           type="text"
           maxlength="500"
-          placeholder='Type “yes” or ask for a change…'
+          placeholder='Ask Genie or change your meal…'
           enterkeyhint="send"
         >
         <button id="send-btn" class="btn btn-primary composer-send" type="submit">Send</button>

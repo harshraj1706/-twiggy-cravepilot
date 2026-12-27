@@ -1,0 +1,11 @@
+.env*
+*.zip
+*.pdf
+.venv
+*.db*
+data
+logs
+tests
+reports
+twiggy_genie_v1
+**/__pycache__

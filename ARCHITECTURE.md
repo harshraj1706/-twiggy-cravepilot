@@ -1,6 +1,6 @@
 # Twiggy Genie Architecture
 
-One Python/FastAPI service hosts three entry points over a single shared commerce domain and SQLite (WAL) database.
+One Python/FastAPI service hosts three entry points over a single shared commerce domain and a SQL database. Local Compose uses SQLite WAL. Hosted deployments use a shared PostgreSQL database.
 
 ```mermaid
 flowchart LR
@@ -13,7 +13,7 @@ flowchart LR
     OEVT -->|"track_order via SDK"| MCP
     MCP --> COM["Commerce Domain (app/commerce/)"]
     REST --> COM
-    COM --> DB[("SQLite WAL / FK / BEGIN IMMEDIATE")]
+    COM --> DB[("PostgreSQL or SQLite WAL")]
 ```
 
 ## Module Responsibilities
@@ -52,10 +52,17 @@ flowchart LR
 
 1. `preview_order` recomputes cart & policy from current DB rows, supersedes older active previews, persists only `sha256(confirmation_id)` with `cart_version`, `profile_revision`, immutable snapshot, `stage=1`, and a 5-minute expiry.
 2. Raw `confirmation_id` is stored privately in server-side `conversation_states` and never sent in SSE `preview` events, model inputs, URLs, or logs.
-3. On `place_order`, SQLite `BEGIN IMMEDIATE` serializes concurrent attempts. Server verifies owner, digest, unused status, expiry, `cart_version`, `profile_revision`, and full policy drift, then runs conditional `UPDATE ... WHERE used_at IS NULL` requiring `rowcount == 1`.
+3. On `place_order`, SQLite `BEGIN IMMEDIATE` or PostgreSQL profile-row locks serialize concurrent attempts. Server verifies owner, digest, unused status, expiry, `cart_version`, `profile_revision`, and full policy drift, then runs conditional `UPDATE ... WHERE used_at IS NULL` requiring `rowcount == 1`.
 4. If `stage == 1` and `total > ₹2,000`, the first token is consumed (`STAGE_TWO_ISSUED`) and a **fresh stage-2 token** is created with the same snapshot and **original expiry**. Zero orders are created; caller receives `RECONFIRM_REQUIRED`.
 5. Only a valid normal (`≤ ₹2,000`) or stage-2 token atomically inserts one `PLACED` order with immutable `order_items`, clears the cart, and increments `cart.version`. Replays return `ALREADY_USED` with the owner's `order_id`.
 
 ## Fallback Strategy
 
 When `GROQ_API_KEY` is absent, rate-limited (`429`), timed out, or returns invalid tool output, Genie executes the exact same controller using `app/genie/parser.py` (English + Hinglish rules engine). Numbers, negation, diet, and allergens are always parsed deterministically regardless of whether an LLM is enabled.
+
+
+## Hosted runtime
+
+The container listens on PORT and keeps the catalogue in an image layer. The one-shot downloader accepts only the v1 archive checksum. Runtime seeding is idempotent and PostgreSQL advisory transaction locks serialize schema creation and seed writes on competing cold starts. Mutable state, including conversation state, belongs in PostgreSQL. The web controller stores a pending approval token in private conversation state, while the commerce preview table stores its digest. Restrict DB access accordingly.
+
+Vercel instances may scale down. Read-time status reconciliation and authenticated order streams calculate state from timestamps without depending on the process staying awake. Local Docker also runs a simulator tick. Rate limiting and the chat turn queue are process-local. For a high-traffic deployment add a shared quota and a distributed per-user queue. Checkout uses database transactions across workers.

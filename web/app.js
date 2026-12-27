@@ -12,6 +12,7 @@ const state = {
   preview: null,
   activeOrder: null,
   threadId: "web-default",
+  city: "Bengaluru",
   busy: false,
   errorMsg: "",
   lastFocused: null,
@@ -29,6 +30,7 @@ function announce(text) {
 
 function setBusy(val) {
   state.busy = val;
+  document.querySelectorAll("#profile-btn, #area-btn, #banner-login-btn, #banner-signup-btn, #preferences, #start-form button, [data-ask]").forEach(button => button.disabled = val);
   document.getElementById("send-btn").disabled = val;
   document.getElementById("chat-input").disabled = val;
   renderAllReceipt();
@@ -42,9 +44,12 @@ function renderHeader() {
   const usualBar = document.getElementById("usual-bar");
 
   if (state.user && state.profile) {
-    areaLabel.textContent = `${state.profile.city} / Home`;
-    const email = state.user.email || "TG";
-    avatar.textContent = email.slice(0, 2).toUpperCase();
+    state.city = state.profile.city;
+    areaLabel.textContent = state.city;
+    document.getElementById("profile-btn").hidden = false;
+    document.getElementById("demo-info").textContent = [state.user.kind === "guest" ? "Guest" : "Demo", state.profile.diet, "₹" + state.profile.budget + " budget", "No real charges"].join(" · ");
+    const email = state.user.email || "Guest";
+    avatar.textContent = state.user.kind === "guest" ? "Guest" : email.slice(0, 2).toUpperCase();
     ordersBtn.hidden = false;
     authBanner.hidden = true;
     if (state.deliveredOrder) {
@@ -55,7 +60,9 @@ function renderHeader() {
       usualBar.hidden = true;
     }
   } else {
-    areaLabel.textContent = "Sign in";
+    areaLabel.textContent = state.city;
+    document.getElementById("profile-btn").hidden = true;
+    document.getElementById("demo-info").textContent = "Guest demo · Vegetarian by default · No real charges";
     avatar.textContent = "?";
     ordersBtn.hidden = true;
     authBanner.hidden = false;
@@ -65,7 +72,50 @@ function renderHeader() {
   renderLimitsBar(document.getElementById("limits-bar"), state.profile, state.cart);
 }
 
+let watching;
+function followOrder(order) {
+  const strip = document.getElementById("status-live");
+  if (watching?.id !== order?.order_id || order?.terminal) {
+    watching?.controller.abort();
+    watching = null;
+  }
+  strip.hidden = !order;
+  if (!order) return;
+  strip.textContent = `Delivery · ${order.status.replaceAll("_", " ").toLowerCase()} · ₹${order.total}`;
+  if (order.terminal || watching) return;
+  const id = order.order_id;
+  const controller = new AbortController();
+  watching = { id, controller };
+  function apply(next) {
+    if (controller.signal.aborted || state.activeOrder?.order_id !== id) return;
+    state.activeOrder = next;
+    if (next.status === "DELIVERED") state.deliveredOrder = next;
+    renderHeader();
+    renderAllReceipt();
+  }
+  const path = "/api/orders/" + encodeURIComponent(id);
+  streamSSE(path + "/events", {
+    method: "GET", signal: controller.signal,
+    onEvent: (name, data) => { if (name === "order") apply(data); },
+  }).catch(() => {}).finally(async () => {
+    while (!controller.signal.aborted) {
+      await new Promise(resolve => setTimeout(resolve, 4000));
+      if (controller.signal.aborted) return;
+      try { apply(await apiFetch(path)); }
+      catch (err) { if ([401, 404].includes(err.status)) return; }
+    }
+  });
+}
+
 function renderAllReceipt() {
+  followOrder(state.activeOrder);
+  document.querySelectorAll(".pick").forEach(btn => {
+    const inCart = state.cart?.items?.some(i => i.dish_id === btn.dataset.dishId);
+    btn.disabled = inCart || state.busy;
+    btn.textContent = inCart ? "✓ In cart" : "Add to cart";
+  });
+  document.getElementById("resume").hidden = !document.getElementById("app-shell").hidden ||
+    !(state.cart?.items?.length || state.activeOrder || document.querySelector(".msg-genie"));
   renderReceiptViews(
     {
       cart: state.cart,
@@ -149,10 +199,12 @@ async function runChatTurn(text, uiAction) {
     return;
   }
 
+  showDiscover(false);
   const messagesEl = document.getElementById("messages");
   if (text) appendUserMessage(messagesEl, text);
   const turnBlock = createGenieTurnBlock(messagesEl);
   state.errorMsg = "";
+  state.preview = null;
   setBusy(true);
 
   const clientTurnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -217,7 +269,7 @@ async function runChatTurn(text, uiAction) {
     setBusy(false);
     // Refresh cart after writes and reconnect
     await refreshCartFromServer();
-    document.getElementById("chat-input").focus();
+    if (document.getElementById("cart-sheet").hidden && innerWidth >= 960) document.getElementById("chat-input").focus({preventScroll:true});
   }
 }
 
@@ -227,7 +279,14 @@ function openAccount(initialTab = "login") {
     user: state.user,
     profile: state.profile,
     initialTab,
+    city: state.city,
     onAuthChange: async (res) => {
+      if (!res || res.user?.id !== state.user?.id) {
+        document.getElementById("messages").replaceChildren();
+        state.preview = null;
+        state.threadId = "web-default";
+        showDiscover(true);
+      }
       if (res && res.profile) {
         // Profile revision changes invalidate active previews server-side
         state.preview = null;
@@ -254,6 +313,7 @@ function closeAccountModal() {
 
 function handleOpenOrders() {
   state.lastFocused = document.activeElement;
+  closeCartSheet();
   openOrdersModal({
     onCancelOrder: async (orderId) => {
       await runChatTurn("", { type: "cancel_order", order_id: orderId });
@@ -292,7 +352,65 @@ function closeCartSheet() {
   if (state.lastFocused && typeof state.lastFocused.focus === "function") state.lastFocused.focus();
 }
 
+function showDiscover(visible) {
+  document.getElementById("discover").hidden = !visible;
+  document.getElementById("app-shell").hidden = visible;
+  document.body.classList.toggle("chatting", !visible);
+  renderAllReceipt();
+  window.scrollTo(0, 0);
+}
+
+async function begin(text) {
+  if (state.busy) return;
+  const error = document.getElementById("start-error");
+  error.hidden = true;
+  if (!state.user) {
+    setBusy(true);
+    try {
+      const guest = await apiFetch("/api/auth/guest", {
+        method: "POST", headers: {"X-Twiggy-Demo": "1"},
+        body: {city: state.city, diet: "veg", budget: 500},
+      });
+      state.user = guest.user;
+      state.profile = guest.profile;
+      renderHeader();
+    } catch (err) {
+      error.hidden = false;
+      error.textContent = err.message;
+      return;
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (!text) return openAccount();
+  document.getElementById("start-input").value = "";
+  await runChatTurn(text, null);
+}
+
 function wireEvents() {
+  document.getElementById("home-btn").onclick = document.getElementById("explore").onclick = () => showDiscover(true);
+  document.getElementById("resume").onclick = () => showDiscover(false);
+  document.getElementById("preferences").onclick = () => begin("");
+  document.getElementById("start-form").onsubmit = e => {
+    e.preventDefault();
+    const msg = document.getElementById("start-input").value.trim();
+    if (msg) begin(msg);
+  };
+  document.querySelectorAll("[data-ask]").forEach(btn => btn.onclick = () => begin(btn.dataset.ask));
+  const cities = document.getElementById("cities");
+  for (const name of ["Bengaluru", "Mumbai", "Pune", "Chennai", "Delhi", "Hyderabad"]) {
+    const btn = document.createElement("button");
+    btn.value = btn.textContent = name;
+    btn.className = "btn btn-secondary";
+    document.getElementById("city-options").append(btn);
+  }
+  cities.onclose = () => {
+    if (cities.returnValue && cities.returnValue !== "close") {
+      state.city = cities.returnValue;
+      renderHeader();
+    }
+  };
+
   document.getElementById("chat-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const input = document.getElementById("chat-input");
@@ -303,7 +421,7 @@ function wireEvents() {
   });
 
   document.getElementById("profile-btn").addEventListener("click", () => openAccount("login"));
-  document.getElementById("area-btn").addEventListener("click", () => openAccount("login"));
+  document.getElementById("area-btn").onclick = () => state.user ? openAccount() : cities.showModal();
   document.getElementById("banner-login-btn").addEventListener("click", () => openAccount("login"));
   document.getElementById("banner-signup-btn").addEventListener("click", () => openAccount("signup"));
   document.getElementById("orders-btn").addEventListener("click", handleOpenOrders);
@@ -327,4 +445,16 @@ function wireEvents() {
 }
 
 wireEvents();
-refreshSessionAndData();
+setBusy(true);
+refreshSessionAndData().finally(() => {
+  setBusy(false);
+  if (state.cart?.items?.length || state.activeOrder) showDiscover(false);
+});
+apiFetch("/health").then(data => {
+  if (data.storage === "temporary-demo") {
+    const banner = document.createElement("div");
+    banner.className = "temporary";
+    banner.textContent = "Temporary demo · Sessions can reset. Use sample details only.";
+    document.querySelector(".topbar").after(banner);
+  }
+}).catch(() => {});

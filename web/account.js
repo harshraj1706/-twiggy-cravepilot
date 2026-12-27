@@ -6,7 +6,7 @@ const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const DIETS = ["veg", "jain", "eggetarian", "nonveg"];
 const ALLERGENS = ["dairy", "egg", "gluten", "peanut", "shellfish", "soy", "tree_nut"];
 
-export function openAccountModal({ user, profile, initialTab = "login", onAuthChange, onClose }) {
+export function openAccountModal({ user, profile, initialTab = "login", city = "Bengaluru", onAuthChange, onClose }) {
   const backdrop = document.getElementById("account-backdrop");
   const modal = document.getElementById("account-modal");
   const title = document.getElementById("account-modal-title");
@@ -29,7 +29,7 @@ export function openAccountModal({ user, profile, initialTab = "login", onAuthCh
     const errBox = el("div", { class: "receipt-error", hidden: true });
     form.appendChild(errBox);
 
-    form.appendChild(el("div", { class: "dish-meta" }, `Signed in as ${user.email || "user"} (revision ${profile.revision})`));
+    form.appendChild(el("div", { class: "dish-meta" }, user.kind === "guest" ? "Guest demo · Log out to sign in with an account." : `Signed in as ${user.email}`));
 
     // City
     const fCity = el("div", { class: "field" });
@@ -47,6 +47,7 @@ export function openAccountModal({ user, profile, initialTab = "login", onAuthCh
     const fAddr = el("div", { class: "field" });
     fAddr.appendChild(el("label", { for: "prof-addr" }, "Address label (simulated)"));
     const iAddr = el("input", { id: "prof-addr", type: "text", value: profile.address || "" });
+    sCity.onchange = () => { iAddr.value = ""; };
     fAddr.appendChild(iAddr);
     form.appendChild(fAddr);
 
@@ -159,6 +160,7 @@ export function openAccountModal({ user, profile, initialTab = "login", onAuthCh
     const fPass = el("div", { class: "field" });
     fPass.appendChild(el("label", { for: "auth-pass" }, mode === "signup" ? "Password (min 8 chars)" : "Password"));
     const iPass = el("input", { id: "auth-pass", type: "password", required: true, minlength: mode === "signup" ? "8" : "1" });
+    iPass.autocomplete = mode === "signup" ? "new-password" : "current-password";
     fPass.appendChild(iPass);
     form.appendChild(fPass);
 
@@ -168,6 +170,7 @@ export function openAccountModal({ user, profile, initialTab = "login", onAuthCh
       fCity.appendChild(el("label", { for: "auth-city" }, "City"));
       sCity = el("select", { id: "auth-city" });
       CITIES.forEach((c) => sCity.appendChild(el("option", { value: c }, c)));
+      sCity.value = city;
       fCity.appendChild(sCity);
       form.appendChild(fCity);
 

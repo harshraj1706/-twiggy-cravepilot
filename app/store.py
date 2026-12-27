@@ -23,6 +23,7 @@ from sqlalchemy import (
     create_engine,
     event,
     select,
+    func,
     text,
 )
 from sqlalchemy.engine import Engine
@@ -274,11 +275,16 @@ class Database:
                 db_path.parent.mkdir(parents=True, exist_ok=True)
             connect_args = {"check_same_thread": False, "timeout": 15.0}
 
+        else:
+            # Safe for transaction-pooled connections, including PgBouncer.
+            connect_args = {"prepare_threshold": None, "connect_timeout": 8}
+
         self.engine: Engine = create_engine(
             database_url,
             connect_args=connect_args,
             future=True,
             pool_pre_ping=not self.is_sqlite,
+            **({} if self.is_sqlite else {"pool_size": 3, "max_overflow": 2, "pool_recycle": 240}),
         )
 
         if self.is_sqlite:
@@ -294,7 +300,10 @@ class Database:
         self.session_factory = sessionmaker(bind=self.engine, expire_on_commit=False, future=True)
 
     def create_schema(self) -> None:
-        Base.metadata.create_all(self.engine)
+        with self.engine.begin() as conn:
+            if not self.is_sqlite:
+                conn.execute(text("SELECT pg_advisory_xact_lock(9147631)"))
+            Base.metadata.create_all(conn)
 
     @contextmanager
     def session(self) -> Iterator[Session]:
@@ -307,12 +316,14 @@ class Database:
         finally:
             sess.close()
 
-    def begin_immediate(self, sess: Session) -> None:
-        """Start an immediate write transaction on SQLite to serialize checkouts/edits."""
+    def begin_immediate(self, sess: Session, user_id: str) -> None:
+        """Serialize edits, profile changes and approvals for the same account."""
         if self.is_sqlite:
             if sess.in_transaction():
                 sess.commit()
             sess.execute(text("BEGIN IMMEDIATE"))
+        else:
+            sess.execute(select(Profile.user_id).where(Profile.user_id == user_id).with_for_update())
 
     def city_medians(self, sess: Session) -> dict[str, tuple[float, float]]:
         rows = sess.execute(select(Restaurant.city, Restaurant.lat, Restaurant.lng)).all()
@@ -415,8 +426,8 @@ def seed_database(db: Database, dataset_dir: Path, force: bool = False) -> dict[
     # Fast check: if already seeded with exact counts and not forced, skip re-reading JSON
     if not force:
         with db.session() as sess:
-            r_count = len(sess.execute(select(Restaurant.id)).all())
-            d_count = len(sess.execute(select(Dish.id)).all())
+            r_count = sess.scalar(select(func.count()).select_from(Restaurant))
+            d_count = sess.scalar(select(func.count()).select_from(Dish))
             if r_count == 120 and d_count == 3000:
                 closed = sorted(
                     sess.execute(select(Restaurant.id).where(Restaurant.is_open.is_(False))).scalars().all()
@@ -439,6 +450,11 @@ def seed_database(db: Database, dataset_dir: Path, force: bool = False) -> dict[
     stats = validate_dataset(restaurants, dishes)
 
     with db.session() as sess:
+        if not db.is_sqlite:
+            # Concurrent cold starts may all see an initially empty catalogue.
+            sess.execute(text("SELECT pg_advisory_xact_lock(9147632)"))
+            if not force and sess.scalar(select(func.count()).select_from(Dish)) == 3000 and sess.scalar(select(func.count()).select_from(Restaurant)) == 120:
+                return {**stats, "skipped": True}
         existing_r = {row.id: row for row in sess.execute(select(Restaurant)).scalars().all()}
         for r in restaurants:
             obj = existing_r.get(r["id"])

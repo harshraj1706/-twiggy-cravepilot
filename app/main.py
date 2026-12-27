@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -206,6 +207,9 @@ def create_app(
 ) -> FastAPI:
     cfg = settings or Settings()
     clk = clock or Clock()
+    # Temporary demo storage is isolated to the running instance until Postgres is linked.
+    if os.getenv("VERCEL") == "1" and cfg.database_url.startswith("sqlite"):
+        cfg.database_url = "sqlite:////tmp/twiggy-demo.db"
     db = Database(cfg.database_url)
     limiter = SlidingWindowRateLimiter()
 
@@ -353,6 +357,7 @@ def create_app(
             "restaurants": r_count,
             "mcp_endpoint": "/mcp",
             "llm_configured": bool(cfg.groq_api_key),
+            "storage": ("temporary-demo" if os.getenv("VERCEL") == "1" else "sqlite") if db.is_sqlite else "postgresql",
         }
 
     @app.get("/")
@@ -363,6 +368,31 @@ def create_app(
         app.mount("/assets", StaticFiles(directory=str(WEB_DIR)), name="assets")
 
     # ── Auth & Profile Routes ─────────────────────────────────────────────────
+
+    @app.post("/api/auth/guest", status_code=201)
+    async def guest(payload: EvalTokenRequest, request: Request, response: Response) -> dict[str, Any]:
+        """Create an isolated, expiring demo session without a password or an exposed bearer."""
+        if not limiter.allow(f"guest:{_client_ip(request)}", limit=30, window_seconds=60):
+            raise CommerceError("RATE_LIMITED", "Please wait a minute and retry.", http_status=429)
+        if request.headers.get("x-twiggy-demo") != "1":
+            raise CommerceError("INVALID_REQUEST", "Open the demo from Twiggy.", http_status=403)
+        allergens, _ = normalize_allergens(payload.allergens, strict=True)
+        now = clk.now()
+        token = generate_token(32)
+        uid = f"DEMO-{generate_token(12)}"
+        user = User(id=uid, kind="guest", created_at=now)
+        profile = Profile(user_id=uid, city=payload.city, address=SIMULATED_CITY_ADDRESSES[payload.city],
+                          diet=normalize_diet(payload.diet) or "veg", budget=payload.budget or 500,
+                          allergens_json=json.dumps(allergens), revision=1, updated_at=now)
+        with db.session() as sess:
+            sess.add(user)
+            sess.flush()
+            sess.add(profile)
+            sess.add(AuthSession(token_hash=hash_token(token), user_id=uid, scope="web",
+                                 expires_at=now + timedelta(hours=cfg.session_ttl_hours), created_at=now))
+            sess.commit()
+        _set_auth_cookies(response, cfg, token, generate_token(24))
+        return {"user": _serialize_user(user), "profile": _serialize_profile(profile)}
 
     @app.post("/api/auth/signup", status_code=201)
     async def signup(payload: SignupRequest, request: Request, response: Response) -> dict[str, Any]:
@@ -493,6 +523,7 @@ def create_app(
         now = clk.now()
 
         with db.session() as sess:
+            db.begin_immediate(sess, user_id)
             user = sess.get(User, user_id)
             profile = sess.get(Profile, user_id)
             if user is None or profile is None:
@@ -500,6 +531,8 @@ def create_app(
 
             changed = False
             if payload.city is not None and payload.city != profile.city:
+                profile.lat = profile.lng = None
+                profile.address = SIMULATED_CITY_ADDRESSES[payload.city]
                 profile.city = payload.city
                 changed = True
             if payload.address is not None:
@@ -748,28 +781,8 @@ def create_app(
         if not limiter.allow(f"chat:{user_id}", limit=120, window_seconds=60):
             raise CommerceError("RATE_LIMITED", "Too many chat messages. Please slow down.", http_status=429)
 
-        # Resolve effective loopback URL for MCP using request port if no explicit INTERNAL_MCP_URL set
+        # Always use the configured listening port. Proxy Host headers can refer to port 443.
         runtime_cfg = cfg
-        if not cfg.internal_mcp_url and request.url.port:
-            runtime_cfg = Settings(
-                database_url=cfg.database_url,
-                dataset_dir=cfg.dataset_dir,
-                groq_api_key=cfg.groq_api_key,
-                groq_model=cfg.groq_model,
-                groq_timeout_seconds=cfg.groq_timeout_seconds,
-                port=request.url.port,
-                host=cfg.host,
-                internal_mcp_url=f"http://127.0.0.1:{request.url.port}/mcp",
-                allowed_hosts=cfg.allowed_hosts,
-                allowed_origins=cfg.allowed_origins,
-                cookie_secure=cfg.cookie_secure,
-                session_ttl_hours=cfg.session_ttl_hours,
-                eval_token_ttl_hours=cfg.eval_token_ttl_hours,
-                preview_ttl_seconds=cfg.preview_ttl_seconds,
-                genie_token_ttl_seconds=cfg.genie_token_ttl_seconds,
-                enable_lifecycle_task=cfg.enable_lifecycle_task,
-            )
-
         logger.info("Chat turn user=%s thread=%s len=%d ui_action=%s",
                     user_id[:10], payload.thread_id[:20], len(payload.message),
                     bool(payload.ui_action))

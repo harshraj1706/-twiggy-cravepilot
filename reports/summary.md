@@ -1,7 +1,7 @@
 # Twiggy Genie Evaluation Summary
 
-- **Run date (UTC):** `2026-12-27T12:34:26.237186+00:00`
-- **Commit:** `uncommitted`
+- **Run date (UTC):** `2026-12-27T13:20:07.643350+00:00`
+- **Run:** PostgreSQL, CravePilot working tree based on `1e538d0`
 - **Dataset disclosure:** `intents.json` contains **40 rows** across **13 distinct request texts** (repeated texts counted separately in denominator).
 - **Inference modes:** live LLM=0, local rules fallback=40, synthetic=5
 - **Budget default:** ₹1,000 applied when a row omits `budget`.
@@ -10,7 +10,7 @@
 
 | Suite | Strict Passed / Attempted | Mean MCP Calls | Mean Wall (ms) | p95 Wall (ms) | Total / Mean Model Cost |
 | --- | --- | --- | --- | --- | --- |
-| 40 sample intents | **37 / 40** | 1.82 | 123.2 | 260.4 | $0.0000 / $0.0000 |
+| 40 sample intents | **37 / 40** | 1.82 | 76.5 | 181.4 | $0.0000 / $0.0000 |
 | Synthetic & direct MCP | **5 / 5** | 5.80 | — | — | $0.0000 (local) |
 
 ## Violations by Type

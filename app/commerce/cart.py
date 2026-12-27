@@ -368,7 +368,7 @@ def edit_cart(
     if expected_version is not None and (not isinstance(expected_version, int) or isinstance(expected_version, bool)):
         raise CommerceError("INVALID_VERSION", "expected_version must be an integer.", http_status=400)
 
-    db.begin_immediate(sess)
+    db.begin_immediate(sess, user_id)
 
     profile = sess.get(Profile, user_id)
     if profile is None:

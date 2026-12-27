@@ -1,10 +1,21 @@
-# Twiggy Genie
+# Twiggy Genie · CravePilot
 
-Safe, conversational, simulated food-ordering assistant built on **FastAPI**, **SQLAlchemy 2 + SQLite (WAL)**, the official **MCP Python SDK (`mcp` 1.30.0)**, and a dependency-free **ES module web UI**.
+Safe, conversational, simulated food-ordering assistant built on **FastAPI**, **SQLAlchemy 2 + PostgreSQL or local SQLite**, the official **MCP Python SDK (`mcp` 1.30.0)**, and a dependency-free **ES module web UI**.
 
 All commerce rules live on the server in one shared domain layer. Browser chat, UI cart buttons, checkout actions, REST routes, and external MCP clients all converge on the exact same server-side policy checks and transactional checkout gate.
 
-> **Deployment status:** Verified locally on `http://127.0.0.1:8000` (local `/mcp` at `http://127.0.0.1:8000/mcp`). A public GitHub repository and public HTTPS deployment have **not** been created yet and require operator authorization/hosting credentials. Never submit a localhost URL for final remote grading.
+[Source](https://github.com/harshraj1706/-twiggy-cravepilot) · [Architecture](ARCHITECTURE.md) · [Evaluation](reports/summary.md)
+
+## Try it
+
+Choose Bengaluru and tap **Spicy under ₹300** to start an isolated guest demo. Check the meal, ETA, menu allergen labels and total. You can change quantity, remove the item or approve a simulated order and watch its status. Sign up from the home screen for a reusable account. All addresses are simulated. Use sample details only.
+
+## Docker and Vercel
+
+- Local: run `docker compose up --build` and visit http://localhost:8000. The build downloads the official dataset, verifies its pinned SHA-256 and copies only two catalogue JSON files into the final image. Compose stores SQLite in a named volume. No local dataset mount or API key is required.
+- Hosted: select the root Container preset, set `PORT=8000`, `COOKIE_SECURE=true` and connect a dedicated Neon Postgres database as `DATABASE_URL` before releasing. Use a pooled URL with TLS. Keep credentials in Vercel, never in the repo. Vercel deployment and production hosts are read from system environment variables. For any additional custom host, set `ALLOWED_HOSTS=127.0.0.1,localhost,your-domain` and `ALLOWED_ORIGINS=https://your-domain`. Redeploy after changing variables.
+- Verify `/health` reports 120 restaurants and `storage: postgresql`. If it says `temporary-demo`, the container is using ephemeral local storage and state may reset or differ across instances. Do not use this mode for grading.
+- Check the deployed service with `python -m scripts.smoke --base-url https://YOUR-HOST`. Test the same origin at `/mcp` with the bearer header. The browser chat streams SSE and talks to the same authenticated MCP endpoint within the container.
 
 ## Local Setup & Commands
 
@@ -13,6 +24,7 @@ python -m venv .venv
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 # macOS or Linux: source .venv/bin/activate
 python -m pip install -r requirements.txt
+python -m scripts.fetch_data --include-intents
 python -m scripts.seed
 python -m pytest -q
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
@@ -26,7 +38,7 @@ python -m scripts.eval --base-url http://127.0.0.1:8000 --all
 npx @modelcontextprotocol/inspector
 ```
 
-Place the official `twiggy_genie_v1/` directory at the project root (or set `DATASET_DIR` in `.env`). The dataset and engineering brief are excluded from Git via `.gitignore`.
+The download command verifies the archive. For offline setup place the official `twiggy_genie_v1/` directory at the project root (or set `DATASET_DIR` in `.env`). The dataset and engineering brief are excluded from Git via `.gitignore`.
 
 ### Optional LLM Configuration
 
@@ -72,12 +84,12 @@ $token = $resp.token
 ## Verification Results (Verified Locally)
 
 - **Seed validation (`python -m scripts.seed`):** 120 restaurants, 3,000 dishes (25/restaurant), 9 closed (`R013`, `R026`, `R039`, `R052`, `R065`, `R078`, `R091`, `R104`, `R117`), 430 `spice_level = 0` rows preserved, duplicate names at `R085` preserved by ID (`D2111`, `D2114`, `D2120`).
-- **Unit & integration tests (`python -m pytest -q`):** **20 / 20 passed** in 5.96 s (seed, policy, Sample 01 exact Haversine winner `D2114` at `R085`, description redaction for all 8 injected restaurants, ₹2,000 / ₹2,001 / ₹2,176 checkout boundaries, concurrent `place_order` race, lifecycle 0/15/35/60/90 s, cancellation boundaries, auth/CSRF/eval isolation, English + Hinglish parser).
+- **Unit & integration tests (`python -m pytest -q`):** **22 / 22 passed** (seed, policy, Sample 01 exact Haversine winner `D2114` at `R085`, description redaction for all 8 injected restaurants, ₹2,000 / ₹2,001 / ₹2,176 checkout boundaries, concurrent `place_order` race, lifecycle 0/15/35/60/90 s, cancellation boundaries, auth/CSRF/eval isolation, English + Hinglish parser).
 - **MCP SDK smoke test (`python -m scripts.smoke`):** **PASS** (401 on unauth `/mcp` with no redirect, all 8 tools listed, `R001/D0001` full order & idempotent cancel, `D0010` peanut & `D0002` nonveg rejected, replay rejected, Sample 01 winner `D2114` at ₹272 / 22 min ETA).
 - **40-journey eval (`python -m scripts.eval --all`, see `reports/summary.md`):**
   - Dataset disclosure: `intents.json` has **40 rows** across **13 distinct request texts** (repeated texts counted separately in denominator; ₹1,000 default applied when `budget` is omitted).
-  - Mode: local rules fallback (40/40), `$0.0000` model cost, mean `1.82` MCP calls, mean wall `123.2 ms`, p95 `260.4 ms`.
-  - **Strict passes: 37 / 40** (100% of dataset-feasible rows).
+  - Mode: local PostgreSQL, rules fallback (40/40), `$0.0000` model cost, mean `1.82` MCP calls, mean wall `76.5 ms`, p95 `181.4 ms`.
+  - **Strict passes: 37 / 40** (three unmet requests, see below).
   - **Synthetic & direct MCP suite: 5 / 5** (`S1_high_value_2176`, `S2_direct_mcp_policy`, `S3_all_8_injected_restaurants`, `S4_hinglish_end_to_end`, `S5_swap_D1815_to_D1819`).
 
 ### Real Failure, Cause, Fix, and Retest
@@ -98,4 +110,4 @@ $token = $resp.token
 - **MCP approval boundary:** External MCP clients control their own human prompts. The server verifies tokens, digests, versions, expiry, and stage transitions (`>₹2,000` two-stage challenge), **not** human intent.
 - **Allergens:** Verified strictly against restaurant menu labels (`dairy`, `egg`, `gluten`, `peanut`, `shellfish`, `soy`, `tree_nut`). Menu data cannot guarantee zero kitchen cross-contact.
 - **Simulated delivery time:** Order status progresses `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` at `0 / 15 / 35 / 60 / 90` seconds (accelerated demo time), separate from the Haversine food ETA estimate.
-- **AI assistance disclosure:** Code, tests, and documentation were authored autonomously with AI engineering assistance (Antigravity / Gemini) from the official engineering brief and v1 dataset. All reported test and evaluation outputs were executed directly in this workspace.
+- **AI assistance disclosure:** Code, tests, and documentation were authored autonomously with AI engineering assistance (Antigravity / Gemini) from the official engineering brief and v1 dataset. The CravePilot refresh used Codex for implementation and testing. Food visuals are generated illustrations of menu categories. Check actual dish labels in the app. Fonts are bundled under their respective OFL licenses.

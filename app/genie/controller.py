@@ -350,7 +350,7 @@ async def stream_chat_turn(
                     reply = (
                         f"{prefix_msg}"
                         f"Total ₹{total} (₹{rem} left in your ₹{profile_budget} budget), "
-                        f"estimated ETA {eta} min.{hv_note} "
+                        f"estimated delivery in {eta} min.{hv_note} "
                         f"Place this order for ₹{total}?"
                     ).strip()
                     frames.append(sse_event("text_delta", {"delta": reply}))
@@ -394,6 +394,8 @@ async def stream_chat_turn(
                         mcp_args: dict[str, Any] = {"dish_id": dish_id}
                         if act == "add_dish":
                             mcp_args["action"] = "add"
+                            if state.current_constraints:
+                                mcp_args["constraints"] = state.current_constraints
                             mcp_args["quantity"] = qty
                         elif act == "set_qty":
                             mcp_args["action"] = "set"
@@ -1124,9 +1126,9 @@ async def _handle_place_outcome(
             yield f
         yield sse_event("text_delta", {
             "delta": (
-                f"Order {p_out.data['order_id']} placed for ₹{p_out.data['total']}! "
-                f"Estimated food ETA: {p_out.data['eta_minutes']} min. "
-                "Live status updates use accelerated demo time (0/15/35/60/90s)."
+                f"Order placed for ₹{p_out.data['total']}! "
+                f"Estimated delivery in {p_out.data['eta_minutes']} min. "
+                "You can follow the simulated delivery here."
             )
         })
         yield sse_event("done", {"turn_id": client_turn_id, "mcp_calls": mcp_calls, "model_telemetry": model_telemetry, "pending_action": state.pending_action})

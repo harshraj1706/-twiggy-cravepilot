@@ -28,7 +28,7 @@ def preview_order(
 
     Never creates an order. Stores only the SHA-256 digest in the DB.
     """
-    db.begin_immediate(sess)
+    db.begin_immediate(sess, user_id)
 
     profile = sess.get(Profile, user_id)
     if profile is None:
@@ -126,7 +126,7 @@ def place_order(
         )
 
     id_hash = hash_token(confirmation_id.strip())
-    db.begin_immediate(sess)
+    db.begin_immediate(sess, user_id)
     now = clock.now()
 
     preview = sess.get(Preview, id_hash)
@@ -341,6 +341,8 @@ def place_order(
 
     return {
         "status": "PLACED",
+        "terminal": False,
+        "cancellable": True,
         "order_id": order_id,
         "restaurant_id": order.restaurant_id,
         "restaurant_name": stored_snap.get("restaurant_name"),

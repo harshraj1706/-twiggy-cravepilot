@@ -125,7 +125,7 @@ def track_order(
     Rejects unknown and foreign order IDs identically.
     """
     order = sess.execute(
-        select(Order).where(Order.id == order_id, Order.user_id == user_id)
+        select(Order).where(Order.id == order_id, Order.user_id == user_id).with_for_update()
     ).scalar_one_or_none()
     if order is None:
         raise CommerceError("ORDER_NOT_FOUND", "Order not found.", http_status=404)
@@ -149,7 +149,7 @@ def list_orders(
         sess.execute(
             select(Order)
             .where(Order.user_id == user_id)
-            .order_by(Order.placed_at.desc())
+            .order_by(Order.placed_at.desc()).with_for_update()
             .limit(limit)
         )
         .scalars()
@@ -177,10 +177,10 @@ def cancel_order(
 
     Repeated cancellations have no additional effect. Rejects unknown and foreign IDs identically.
     """
-    db.begin_immediate(sess)
+    db.begin_immediate(sess, user_id)
 
     order = sess.execute(
-        select(Order).where(Order.id == order_id, Order.user_id == user_id)
+        select(Order).where(Order.id == order_id, Order.user_id == user_id).with_for_update()
     ).scalar_one_or_none()
     if order is None:
         raise CommerceError("ORDER_NOT_FOUND", "Order not found.", http_status=404)
@@ -218,7 +218,7 @@ def advance_all_active_orders(db: Database, clock: Clock, settings: Settings) ->
     changed_events: list[tuple[str, str, str]] = []
     with db.session() as sess:
         orders = (
-            sess.execute(select(Order).where(Order.status.notin_(TERMINAL_STATUSES)))
+            sess.execute(select(Order).where(Order.status.notin_(TERMINAL_STATUSES)).with_for_update(skip_locked=True))
             .scalars()
             .all()
         )

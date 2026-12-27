@@ -53,7 +53,7 @@ class Settings:
         default_factory=lambda: Path(os.getenv("DATASET_DIR", str(BASE_DIR / "twiggy_genie_v1")))
     )
     groq_api_key: str = field(default_factory=lambda: os.getenv("GROQ_API_KEY", "").strip())
-    groq_model: str = field(default_factory=lambda: os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip())
+    groq_model: str = field(default_factory=lambda: os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip())
     groq_timeout_seconds: float = field(default_factory=lambda: float(os.getenv("GROQ_TIMEOUT_SECONDS", "8")))
     port: int = field(default_factory=lambda: int(os.getenv("PORT", "8000")))
     host: str = field(default_factory=lambda: os.getenv("HOST", "127.0.0.1"))
@@ -87,6 +87,21 @@ class Settings:
         (90, "DELIVERED"),
     )
     enable_lifecycle_task: bool = True
+
+    def __post_init__(self) -> None:
+        # Honour the standard Postgres URLs provisioned by Vercel Marketplace.
+        for prefix in ("postgres://", "postgresql://"):
+            if self.database_url.startswith(prefix):
+                self.database_url = "postgresql+psycopg://" + self.database_url[len(prefix):]
+                break
+        if os.getenv("VERCEL") == "1":
+            self.cookie_secure = True
+            self.enable_lifecycle_task = False  # refresh on reads and SSE ticks
+            for key in ("VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_BRANCH_URL"):
+                host = os.getenv(key, "").strip().lower()
+                if host and "/" not in host and ":" not in host:
+                    self.allowed_hosts.append(host)
+                    self.allowed_origins.append(f"https://{host}")
 
     def resolved_mcp_url(self) -> str:
         if self.internal_mcp_url:
