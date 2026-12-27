@@ -4,7 +4,7 @@ Safe, conversational, simulated food-ordering assistant built on **FastAPI**, **
 
 All commerce rules live on the server in one shared domain layer. Browser chat, UI cart buttons, checkout actions, REST routes, and external MCP clients all converge on the exact same server-side policy checks and transactional checkout gate.
 
-[Source](https://github.com/harshraj1706/-twiggy-cravepilot) · [Architecture](ARCHITECTURE.md) · [Evaluation](reports/summary.md)
+[Live demo](https://twiggy-cravepilot.vercel.app) · [Health](https://twiggy-cravepilot.vercel.app/health) · [Source](https://github.com/harshraj1706/-twiggy-cravepilot) · [Architecture](ARCHITECTURE.md) · [Evaluation](reports/summary.md)
 
 ## Try it
 
@@ -46,11 +46,11 @@ Copy `.env.example` to `.env`. Leaving `GROQ_API_KEY` empty runs the complete de
 
 ## Minting an Eval Bearer Token
 
-Every `POST /api/eval/token` creates a **fresh, isolated synthetic user** (24-hour expiry, `Cache-Control: no-store`, SHA-256 token digest stored in SQLite).
+Run the examples below against production. For local testing replace the host with `http://127.0.0.1:8000`. Every `POST /api/eval/token` creates a **fresh, isolated synthetic user** (24-hour expiry, `Cache-Control: no-store`, SHA-256 token digest stored in the application database).
 
 **curl:**
 ```bash
-curl -sS -X POST http://127.0.0.1:8000/api/eval/token \
+curl -sS -X POST https://twiggy-cravepilot.vercel.app/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
@@ -58,7 +58,7 @@ curl -sS -X POST http://127.0.0.1:8000/api/eval/token \
 **PowerShell:**
 ```powershell
 $resp = Invoke-RestMethod -Method Post `
-  -Uri "http://127.0.0.1:8000/api/eval/token" `
+  -Uri "https://twiggy-cravepilot.vercel.app/api/eval/token" `
   -ContentType "application/json" `
   -Body '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 $token = $resp.token
@@ -68,7 +68,7 @@ $token = $resp.token
 
 1. Run `npx @modelcontextprotocol/inspector`.
 2. Select **Transport Type:** `Streamable HTTP`.
-3. Set **URL:** `http://127.0.0.1:8000/mcp` (or your deployed HTTPS `https://<host>/mcp`).
+3. Set **URL:** `https://twiggy-cravepilot.vercel.app/mcp` (or `http://127.0.0.1:8000/mcp` locally).
 4. Add header: `Authorization: Bearer <token>`.
 5. Connect and list tools — all **8 tools** appear verbatim:
    `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
@@ -81,7 +81,11 @@ $token = $resp.token
    - `track_order(order_id="...")`
    - `cancel_order(order_id="...")`
 
-## Verification Results (Verified Locally)
+## Hosted smoke test
+
+The production endpoint on Vercel passed `python -m scripts.smoke --base-url https://twiggy-cravepilot.vercel.app` on the initial container release (4474e3a, temporary storage). The SDK listed all eight tools, rejected the allergen and diet conflicts, completed a simulated order, tracked and cancelled it, and rejected the replay. Run the command again after changing deployment variables.
+
+## Local verification results
 
 - **Seed validation (`python -m scripts.seed`):** 120 restaurants, 3,000 dishes (25/restaurant), 9 closed (`R013`, `R026`, `R039`, `R052`, `R065`, `R078`, `R091`, `R104`, `R117`), 430 `spice_level = 0` rows preserved, duplicate names at `R085` preserved by ID (`D2111`, `D2114`, `D2120`).
 - **Unit & integration tests (`python -m pytest -q`):** **22 / 22 passed** (seed, policy, Sample 01 exact Haversine winner `D2114` at `R085`, description redaction for all 8 injected restaurants, ₹2,000 / ₹2,001 / ₹2,176 checkout boundaries, concurrent `place_order` race, lifecycle 0/15/35/60/90 s, cancellation boundaries, auth/CSRF/eval isolation, English + Hinglish parser).

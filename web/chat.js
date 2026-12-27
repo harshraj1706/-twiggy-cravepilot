@@ -152,6 +152,7 @@ export function createGenieTurnBlock(container) {
           if (!busyFn?.()) onSelectDish(item);
         });
         pickBtn.dataset.dishId = item.dish_id;
+        pickBtn.dataset.restaurant = item.restaurant_id;
         actions.appendChild(pickBtn);
         card.appendChild(actions);
         optionsEl.appendChild(card);

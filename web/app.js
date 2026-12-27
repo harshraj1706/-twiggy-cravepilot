@@ -11,7 +11,7 @@ const state = {
   cart: null,
   preview: null,
   activeOrder: null,
-  threadId: "web-default",
+  threadId: crypto.randomUUID(),
   city: "Bengaluru",
   busy: false,
   errorMsg: "",
@@ -111,8 +111,10 @@ function renderAllReceipt() {
   followOrder(state.activeOrder);
   document.querySelectorAll(".pick").forEach(btn => {
     const inCart = state.cart?.items?.some(i => i.dish_id === btn.dataset.dishId);
-    btn.disabled = inCart || state.busy;
-    btn.textContent = inCart ? "✓ In cart" : "Add to cart";
+    const other = state.cart?.restaurant_id && state.cart.restaurant_id !== btn.dataset.restaurant;
+    const blocked = other && state.cart.items.length > 1;
+    btn.disabled = inCart || blocked || state.busy;
+    btn.textContent = inCart ? "✓ In cart" : blocked ? "Different restaurant" : other ? "Swap instead" : "Add to cart";
   });
   document.getElementById("resume").hidden = !document.getElementById("app-shell").hidden ||
     !(state.cart?.items?.length || state.activeOrder || document.querySelector(".msg-genie"));
@@ -185,6 +187,7 @@ async function refreshCartFromServer() {
   if (!state.user) return;
   try {
     state.cart = await apiFetch("/api/cart");
+    if (state.preview && state.preview.cart?.version !== state.cart.version) state.preview = null;
     renderHeader();
     renderAllReceipt();
   } catch {
@@ -229,7 +232,15 @@ async function runChatTurn(text, uiAction) {
           turnBlock.renderOptions(payload.items || [], Boolean(payload.labelled_alternatives), {
             busyFn: () => state.busy,
             onSelectDish: (item) => {
-              runChatTurn("", { type: "add_dish", dish_id: item.dish_id, quantity: item.quantity || 1, preview: true });
+              const swap = state.cart?.items?.length === 1 && state.cart.restaurant_id !== item.restaurant_id;
+              runChatTurn("", {
+                type: swap ? "swap_dish" : "add_dish",
+                replace_dish_id: swap ? state.cart.items[0].dish_id : undefined,
+                expected_version: state.cart?.version,
+                dish_id: item.dish_id,
+                quantity: swap ? state.cart.items[0].quantity : item.quantity || 1,
+                preview: true
+              });
             },
             onShowAlternatives: () => {
               runChatTurn("show me other eligible options", null);
@@ -284,7 +295,7 @@ function openAccount(initialTab = "login") {
       if (!res || res.user?.id !== state.user?.id) {
         document.getElementById("messages").replaceChildren();
         state.preview = null;
-        state.threadId = "web-default";
+        state.threadId = crypto.randomUUID();
         showDiscover(true);
       }
       if (res && res.profile) {
@@ -312,8 +323,8 @@ function closeAccountModal() {
 }
 
 function handleOpenOrders() {
+  if (!document.getElementById("cart-sheet").hidden) closeCartSheet();
   state.lastFocused = document.activeElement;
-  closeCartSheet();
   openOrdersModal({
     onCancelOrder: async (orderId) => {
       await runChatTurn("", { type: "cancel_order", order_id: orderId });
@@ -436,6 +447,17 @@ function wireEvents() {
   document.getElementById("cart-sheet-backdrop").addEventListener("click", closeCartSheet);
 
   window.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") {
+      const dialog = document.querySelector('.modal:not([hidden]),.sheet:not([hidden])');
+      if (dialog) {
+        const nodes = [...dialog.querySelectorAll('button:not(:disabled),input,select')].filter(x => x.getClientRects().length);
+        if (nodes.length && (!dialog.contains(document.activeElement) ||
+          document.activeElement === (e.shiftKey ? nodes[0] : nodes.at(-1)))) {
+          e.preventDefault();
+          (e.shiftKey ? nodes.at(-1) : nodes[0]).focus();
+        }
+      }
+    }
     if (e.key === "Escape") {
       if (!document.getElementById("cart-sheet").hidden) closeCartSheet();
       else if (!document.getElementById("orders-modal").hidden) closeOrdersModal();

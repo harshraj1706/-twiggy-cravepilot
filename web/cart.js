@@ -4,7 +4,7 @@ import { el, formatINR } from "./api.js";
 
 function buildReceiptDOM({ cart, preview, activeOrder, busy, errorMsg, profile, handlers }) {
   const frag = document.createDocumentFragment();
-  frag.appendChild(el("h2", { class: "receipt-title" }, "Review order"));
+  frag.appendChild(el("h2", { class: "receipt-title" }, activeOrder && !cart?.items?.length ? "Your order" : "Review order"));
 
   if (activeOrder && (!cart || !cart.items || cart.items.length === 0)) {
     const statusText = activeOrder.status === "CANCELLED"
@@ -98,6 +98,7 @@ function buildReceiptDOM({ cart, preview, activeOrder, busy, errorMsg, profile, 
     statusEl.textContent = "Ready to review";
   }
   frag.appendChild(statusEl);
+  if (preview?.address_summary) frag.appendChild(el("div", { class: "dish-meta" }, preview.address_summary));
 
   if (errorMsg) {
     frag.appendChild(el("div", { class: "receipt-error" }, errorMsg));
@@ -138,7 +139,7 @@ export function renderReceiptViews(state, handlers) {
   if (items.length > 0) {
     bar.hidden = false;
     summary.textContent = `${state.cart.item_count} in cart • ${formatINR(state.cart.total)}`;
-    cta.textContent = state.preview ? (state.preview.stage === 2 ? "Confirm 2" : "Approve") : "Review";
+    cta.textContent = state.preview ? (state.preview.stage === 2 ? "Review again" : "Review order") : "Review";
   } else if (state.activeOrder) {
     bar.hidden = false;
     summary.textContent = `Order ${state.activeOrder.status}`;
