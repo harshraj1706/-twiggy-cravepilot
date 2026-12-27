@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Twiggy Genie — Safe Food Ordering Assistant</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <div id="live-region" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <header class="topbar" role="banner">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-badge" aria-hidden="true">T</span>
+        <span class="brand-name">Twiggy Genie</span>
+      </div>
+      <div class="topbar-right">
+        <button id="area-btn" class="area-pill" type="button" title="Edit delivery area and limits">
+          <span id="area-label">Sign in</span>
+        </button>
+        <button id="orders-btn" class="nav-pill" type="button" hidden>Orders</button>
+        <button id="profile-btn" class="avatar-btn" type="button" aria-label="Account and profile">
+          <span id="avatar-initials">?</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="app-shell" class="layout" role="main">
+    <!-- Flexible Chat Column -->
+    <section class="chat-pane" aria-label="Ordering conversation">
+      <div class="chat-header">
+        <h1 class="chat-title">Your meal</h1>
+        <div id="limits-bar" class="limits-bar" aria-label="Active dietary and budget limits"></div>
+      </div>
+
+      <div id="auth-banner" class="auth-banner" hidden>
+        <p>Sign in or create a free simulated account to save your diet, allergies, budget, and place demo orders.</p>
+        <div class="auth-banner-actions">
+          <button id="banner-login-btn" class="btn btn-primary" type="button">Log in</button>
+          <button id="banner-signup-btn" class="btn btn-secondary" type="button">Sign up</button>
+        </div>
+      </div>
+
+      <div id="usual-bar" class="usual-bar" hidden>
+        <span id="usual-label"></span>
+        <button id="usual-btn" class="btn btn-ghost-sm" type="button">Your usual?</button>
+      </div>
+
+      <div id="messages" class="messages" role="log" aria-live="off">
+        <!-- First-use empty state rendered by chat.js -->
+      </div>
+
+      <form id="chat-form" class="composer" autocomplete="off">
+        <label for="chat-input" class="sr-only">Message Twiggy Genie</label>
+        <input
+          id="chat-input"
+          class="composer-input"
+          type="text"
+          maxlength="500"
+          placeholder='Type “yes” or ask for a change…'
+          enterkeyhint="send"
+        >
+        <button id="send-btn" class="btn btn-primary composer-send" type="submit">Send</button>
+      </form>
+    </section>
+
+    <!-- Sticky 340px Receipt Sidebar (Desktop >= 960px) -->
+    <aside id="receipt-sidebar" class="receipt-pane" aria-label="Order review receipt">
+      <div id="receipt-desktop-content" class="receipt-card"></div>
+    </aside>
+  </main>
+
+  <!-- Mobile Sticky Bottom Bar (< 960px) -->
+  <div id="mobile-cart-bar" class="mobile-cart-bar" hidden>
+    <button id="mobile-cart-toggle" class="mobile-cart-toggle" type="button" aria-expanded="false" aria-controls="cart-sheet">
+      <span id="mobile-cart-summary">Cart empty</span>
+      <span id="mobile-cart-cta" class="mobile-cart-cta">Review</span>
+    </button>
+  </div>
+
+  <!-- Accessible Mobile Cart Sheet -->
+  <div id="cart-sheet-backdrop" class="modal-backdrop" hidden></div>
+  <div id="cart-sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="cart-sheet-title" hidden>
+    <div class="sheet-handle-row">
+      <h2 id="cart-sheet-title" class="sheet-title">Review order</h2>
+      <button id="cart-sheet-close" class="icon-close" type="button" aria-label="Close cart review">×</button>
+    </div>
+    <div id="receipt-mobile-content" class="sheet-body"></div>
+  </div>
+
+  <!-- Account / Login / Signup / Profile Modal -->
+  <div id="account-backdrop" class="modal-backdrop" hidden></div>
+  <div id="account-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="account-modal-title" hidden>
+    <div class="modal-header">
+      <h2 id="account-modal-title" class="modal-title">Account</h2>
+      <button id="account-close" class="icon-close" type="button" aria-label="Close account modal">×</button>
+    </div>
+    <div id="account-body" class="modal-body"></div>
+  </div>
+
+  <!-- Orders / Timeline Modal -->
+  <div id="orders-backdrop" class="modal-backdrop" hidden></div>
+  <div id="orders-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="orders-modal-title" hidden>
+    <div class="modal-header">
+      <h2 id="orders-modal-title" class="modal-title">Your orders</h2>
+      <button id="orders-close" class="icon-close" type="button" aria-label="Close orders modal">×</button>
+    </div>
+    <div id="orders-body" class="modal-body"></div>
+  </div>
+
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>

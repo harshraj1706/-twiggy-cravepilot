@@ -1,0 +1,34 @@
+# Environment and secrets
+.env
+.env.*
+.env]
+!.env.example
+
+# Official dataset and brief (keep out of public repo)
+twiggy_genie_v1/
+*.zip
+*.pdf
+
+# Local databases and runtime artifacts
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+logs/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / misc
+node_modules/
+.DS_Store
+Thumbs.db

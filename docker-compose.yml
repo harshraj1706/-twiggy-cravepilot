@@ -1,0 +1,20 @@
+services:
+  twiggy-genie:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      - HOST=0.0.0.0
+      - DATABASE_URL=sqlite:////data/twiggy.db
+      - DATASET_DIR=/app/twiggy_genie_v1
+      - ALLOWED_HOSTS=127.0.0.1,localhost,0.0.0.0
+      - ALLOWED_ORIGINS=http://127.0.0.1:8000,http://localhost:8000
+      - INTERNAL_MCP_URL=http://127.0.0.1:8000/mcp
+    volumes:
+      - twiggy_data:/data
+      - ./twiggy_genie_v1:/app/twiggy_genie_v1:ro
+    restart: unless-stopped
+
+volumes:
+  twiggy_data:
